@@ -65,7 +65,8 @@
           "title": "Capture result",
           "description": "{result}",
           "menu_options": {
-            "capture": "Capture another button",
+            "capture": "Continue capture",
+            "capture_any": "Capture a different button",
             "choose_profile": "Select a model",
             "restart_capture": "Start a new capture",
             "lookup": "Look up brand and model"
@@ -97,7 +98,8 @@
         }
       },
       "progress": {
-        "listening": "Listening for one infrared button press."
+        "listening": "Listening for one infrared button press.",
+        "listening_for_command": "Listening. Press {command} once."
       },
       "error": {
         "cannot_connect": "Could not reach the catalog.",

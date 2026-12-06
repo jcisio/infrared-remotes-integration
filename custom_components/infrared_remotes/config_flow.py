@@ -135,6 +135,7 @@ class ApplianceFlow(ConfigSubentryFlow):
         self._match: dict = {}
         self._capture_task: asyncio.Task | None = None
         self._capture_error: str | None = None
+        self._capture_command: str | None = None
         self._results: dict[str, str] = {}
         self._next_offset: int | None = None
         self._query = ""
@@ -220,31 +221,39 @@ class ApplianceFlow(ConfigSubentryFlow):
     async def async_step_capture(self, user_input: dict | None = None) -> SubentryFlowResult:
         if not self._hardware.get(CONF_RECEIVER):
             return await self.async_step_method()
-        if user_input is not None:
-            return await self.async_step_listen()
         command = self._match.get("next_command")
-        if command is not None:
-            return self.async_show_form(
-                step_id="capture", data_schema=vol.Schema({}),
-                description_placeholders={"command": command}, last_step=False,
-            )
-        return self.async_show_form(step_id="capture_any", data_schema=vol.Schema({}), last_step=False)
+        if command is None:
+            return await self.async_step_capture_any(user_input)
+        if user_input is not None:
+            self._capture_command = command
+            return await self.async_step_listen()
+        return self.async_show_form(
+            step_id="capture", data_schema=vol.Schema({}),
+            description_placeholders={"command": command}, last_step=False,
+        )
 
     async def async_step_capture_any(self, user_input: dict | None = None) -> SubentryFlowResult:
+        if not self._hardware.get(CONF_RECEIVER):
+            return await self.async_step_method()
         if user_input is not None:
+            self._capture_command = None
             return await self.async_step_listen()
-        return await self.async_step_capture()
+        return self.async_show_form(step_id="capture_any", data_schema=vol.Schema({}), last_step=False)
 
     async def async_step_listen(self, _input: dict | None = None) -> SubentryFlowResult:
-        if len(self._captures) >= MAX_CAPTURES:
-            return await self.async_step_capture_result()
         if self._capture_task is None:
+            if len(self._captures) >= MAX_CAPTURES:
+                return await self.async_step_capture_result()
             self._capture_task = self.hass.async_create_task(
                 self._capture_and_match(), "Infrared remotes remote capture",
             )
         if not self._capture_task.done():
+            command = self._capture_command
             return self.async_show_progress(
-                step_id="listen", progress_action="listening", progress_task=self._capture_task,
+                step_id="listen",
+                progress_action="listening_for_command" if command else "listening",
+                description_placeholders={"command": command} if command else None,
+                progress_task=self._capture_task,
             )
         self._capture_task.result()
         self._capture_task = None
@@ -262,35 +271,43 @@ class ApplianceFlow(ConfigSubentryFlow):
             return
 
         capture: dict[str, Any] = {"timings": frame}
-        if command := self._match.get("next_command"):
-            capture["command"] = command
+        if self._capture_command is not None:
+            capture["command"] = self._capture_command
         pending = [*self._captures, capture]
         try:
             result = await self._client().match(pending)
         except CatalogError:
             self._capture_error = "cannot_connect"
             return
+        if self._captures and result["status"] == "no_match":
+            self._capture_error = "followup_no_match"
+            return
         self._captures = pending
         self._match = result
         self._expected_catalog = result.get("catalog")
 
     async def async_step_capture_result(self, _input: dict | None = None) -> SubentryFlowResult:
-        status = self._capture_error or self._match.get("status", "no_match")
+        match_status = self._match.get("status", "no_match")
+        status = self._capture_error or match_status
         self._results = {}
-        if status in {"matched", "ambiguous"}:
+        if match_status in {"matched", "ambiguous"}:
             self._results = {
                 str(model["id"]): f'{model["brand"]} {model["model"]}'
                 for candidate in self._match["candidates"] for model in candidate["models"]
             }
         options = []
-        if status != "no_match" and status != "matched" and len(self._captures) < MAX_CAPTURES:
+        message = self._result_message(status)
+        if status not in {"no_match", "matched"} and len(self._captures) < MAX_CAPTURES:
             options.append("capture")
+            if command := self._match.get("next_command"):
+                options.append("capture_any")
+                message = f"{message} Suggested next button: {command}."
         if self._results:
             options.append("choose_profile")
         options.extend(("restart_capture", "lookup"))
         return self.async_show_menu(
             step_id="capture_result", menu_options=options,
-            description_placeholders={"result": self._result_message(status)},
+            description_placeholders={"result": message},
         )
 
     @staticmethod
@@ -299,6 +316,7 @@ class ApplianceFlow(ConfigSubentryFlow):
             "matched": "The signal matches a command set. Select the model to continue.",
             "ambiguous": "Several command sets match. Try another button or select a model.",
             "no_match": "No profile matched. Restart the capture or look up the model.",
+            "followup_no_match": "That button did not narrow the match. Try again or capture a different button.",
             "insufficient_evidence": "Try a different button to narrow the results.",
             "capture_timed_out": "No usable signal was received before the timeout.",
             "receiver_unavailable": "The selected receiver is unavailable.",

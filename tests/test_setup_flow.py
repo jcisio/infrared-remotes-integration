@@ -98,9 +98,14 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
     async def _choose(self, destination):
         return await self.manager.async_configure(self.flow_id, {"next_step_id": destination})
 
-    async def _capture(self, fixture):
+    async def _capture(self, fixture, command=None):
         progress = await self.manager.async_configure(self.flow_id, {})
         self.assertEqual(progress["type"], FlowResultType.SHOW_PROGRESS)
+        if command is not None:
+            self.assertEqual(progress["progress_action"], "listening_for_command")
+            self.assertEqual(progress["description_placeholders"]["command"], command)
+        else:
+            self.assertEqual(progress["progress_action"], "listening")
         await asyncio.sleep(0)
         self.assertEqual(len(self._callbacks), 1)
         self.assertFalse(self._callbacks[0](signals.InfraredReceivedSignal(timings=SIGNALS["repeat_only"]["timings"])))
@@ -137,9 +142,10 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self._choose("capture"))["step_id"], "capture_any")
         first = await self._capture(SIGNALS["initial"])
         self.assertIn("capture", first["menu_options"])
+        self.assertIn("Mute", first["description_placeholders"]["result"])
         again = await self._choose("capture")
         self.assertEqual(again["description_placeholders"]["command"], "Mute")
-        result = await self._capture(SIGNALS["followup"])
+        result = await self._capture(SIGNALS["followup"], command="Mute")
         self.assertIn("choose_profile", result["menu_options"])
         self.api.match.assert_awaited_with([SIGNALS["initial"], SIGNALS["followup"]])
         self.assertEqual(self._callbacks, [])
@@ -152,6 +158,48 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         result = await self.manager.async_configure(self.flow_id, {})
         self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
         self.assertEqual(len(self.entry.get_subentries_of_type(APPLIANCE)), 1)
+
+    async def test_match_can_skip_suggestion_and_retry_without_losing_evidence(self):
+        self.api.match.side_effect = [
+            {"catalog": CATALOG, "status": "ambiguous", "next_command": "Mute",
+             "candidates": [{"models": [SPEAKER, ALIAS]}, {"models": [RECEIVER]}]},
+            {"catalog": CATALOG, "status": "no_match", "next_command": None, "candidates": []},
+            {"catalog": CATALOG, "status": "matched", "next_command": None,
+             "candidates": [{"models": [SPEAKER, ALIAS]}]},
+        ]
+        await self._add(receiver=True)
+        await self._choose("capture")
+        result = await self._capture(SIGNALS["initial"])
+        self.assertIn("capture_any", result["menu_options"])
+        self.assertEqual((await self._choose("capture_any"))["step_id"], "capture_any")
+        result = await self._capture(SIGNALS["unknown"])
+        self.api.match.assert_awaited_with([SIGNALS["initial"], SIGNALS["unknown"]])
+        self.assertIn("capture", result["menu_options"])
+        self.assertIn("capture_any", result["menu_options"])
+        again = await self._choose("capture")
+        self.assertEqual(again["description_placeholders"]["command"], "Mute")
+        result = await self._capture(SIGNALS["followup"], command="Mute")
+        self.assertIn("choose_profile", result["menu_options"])
+        self.api.match.assert_awaited_with([SIGNALS["initial"], SIGNALS["followup"]])
+        self.send.assert_not_awaited()
+
+    async def test_match_can_finish_on_fourth_capture(self):
+        ambiguous = {
+            "catalog": CATALOG, "status": "ambiguous", "next_command": None,
+            "candidates": [{"models": [SPEAKER, ALIAS]}, {"models": [RECEIVER]}],
+        }
+        self.api.match.side_effect = [
+            ambiguous, ambiguous, ambiguous,
+            {"catalog": CATALOG, "status": "matched", "next_command": None,
+             "candidates": [{"models": [SPEAKER, ALIAS]}]},
+        ]
+        await self._add(receiver=True)
+        for _ in range(4):
+            await self._choose("capture")
+            result = await self._capture(SIGNALS["initial"])
+        self.assertIn("choose_profile", result["menu_options"])
+        self.assertNotIn("capture", result["menu_options"])
+        self.api.match.assert_awaited_with([SIGNALS["initial"]] * 4)
 
     async def test_aborting_capture_removes_native_listener(self):
         await self._add(receiver=True)
