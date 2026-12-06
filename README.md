@@ -1,21 +1,19 @@
-# Infrared remotes for Home Assistant
+# Infrared Remotes for Home Assistant
 
-A custom integration for Home Assistant Core 2026.12 or newer and Tasmota MQTT bridges. It uses the native `infrared` platform and the [published Python client](https://pypi.org/project/infrared-remotes-client/) to call the [catalog API](https://github.com/jcisio/infrared-remotes-api).
+Control TVs, soundbars, and other infrared appliances from Home Assistant. Find your model in the [public catalog](https://ir.jcisio.com) or identify it by pressing a button on its original remote.
 
-## Setup flow
+## Setup
 
-Install `custom_components/infrared_remotes` on Home Assistant Core 2026.12 or newer. Home Assistant installs the pinned client from PyPI. Add **Infrared remotes** under **Settings → Devices & services** with the HTTPS catalog origin and access token. Open the catalog entry to add hardware and appliances.
+Requires Home Assistant Core 2026.12 or newer and an infrared emitter.
 
-From the catalog entry, choose **Add Tasmota bridge** and enter its existing MQTT device topic. The built-in adapter uses the standard `cmnd/<topic>/irsend`, `tele/<topic>/RESULT`, and `tele/<topic>/LWT` topics. Enable the receiver option for a bridge with an IR receiver. Its firmware needs to publish raw timing data for matching, typically with `SetOption58 1`. Bridge setup does not change firmware settings.
+1. Copy `custom_components/infrared_remotes` into your Home Assistant configuration's `custom_components` folder and restart Home Assistant.
+2. Go to **Settings → Devices & services → Add integration** and select **Infrared remotes**.
+3. If you use a Tasmota MQTT bridge, open the **Infrared remotes** entry, choose **Add Tasmota bridge**, and enter its existing MQTT topic. For remote matching, enable the receiver option and configure Tasmota to publish raw timings with `SetOption58 1`.
+4. Choose **Add appliance** and select your emitter. Use **Search the catalog** to look up a brand, model, or device type, or select a receiver and choose **Match from remote press**. Listening starts immediately. Press a button once and follow any prompts.
+5. Review the match, optionally test a command, and select **Add appliance** to save.
 
-Choose **Add appliance**, then select the native `infrared` emitter that represents your bridge. Select its receiver to enable **Match from remote press**. Once listening starts, press one button at a time. If there are multiple candidate command sets, the flow can prompt you for a distinguishing button. You can also choose **Look up brand and model** with any emitter. Review the selected profile, optionally test a command, and confirm the appliance.
+Saved appliances can send commands without the catalog. Profiles with volume controls also get a media player entity.
 
-Setup also decodes supported Samsung36 captures with Home Assistant’s infrared protocol library. It sends the decoded key alongside the raw timings so the catalog can match the signal even when the pulse lengths vary. Other captures use raw timing matching.
+## Tests
 
-The profile is saved locally, so its remote and command buttons work without querying the catalog. Profiles with Volume Up and Volume Down also get a media player. It exposes explicit power commands and source sequences when the catalog maps them. Toggle power, toggle mute, and source-cycle commands remain available as named buttons. Playback uses a single raw IR press per mapped command. Protocol-specific repeats and alternate toggle bits are not yet implemented.
-
-## Verification
-
-The Samsung HW-H7500 (catalog profile `265203`) passed a physical test through a Tasmota MQTT bridge. The archived Anynet+ and Audio Sync pair is the repeatable fixture for testing matching. The physical result predates the switch to the PyPI client, which was verified separately with the integration test suite.
-
-Run `python -m unittest discover -s tests` in a Home Assistant Core 2026.12 environment with the pinned client installed. The tests use synthetic catalog and infrared fixtures. To convert a learned Pronto frame to a Tasmota payload for inspection, run `python tools/pronto_to_tasmota.py 'PRONTO_WORDS'`. The converter prints the payload locally.
+Run `python -m unittest discover -s tests` in a Home Assistant Core 2026.12 environment with the client version pinned in the integration manifest.
