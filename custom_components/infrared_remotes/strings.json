@@ -108,7 +108,7 @@
       "step": {
         "user": {
           "title": "Add Tasmota bridge",
-          "description": "Use the device's Tasmota MQTT Topic with the standard cmnd/<topic> and tele/<topic> prefixes. Matching requires an IR receiver with raw captures enabled.",
+          "description": "Enter the device's Tasmota MQTT Topic. The integration uses that topic with the standard `cmnd/` and `tele/` prefixes. Matching requires an IR receiver with raw captures enabled.",
           "data": {
             "mqtt_topic": "MQTT device topic",
             "receiver": "This bridge has an IR receiver"
