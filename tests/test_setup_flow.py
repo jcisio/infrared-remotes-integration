@@ -60,9 +60,10 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         self.hass.auth = await auth.auth_manager_from_config(self.hass, [], [])
         self.api = AsyncMock()
         self.api.metadata.return_value = CATALOG
+        self.api.device_types.return_value = {"device_types": [{"id": 19, "label": "Soundbar"}]}
         self.api.profile.return_value = PROFILE
         self.enterContext(patch.object(config_flow, "async_get_clientsession"))
-        self.enterContext(patch.object(config_flow, "CatalogClient", return_value=self.api))
+        self.client = self.enterContext(patch.object(config_flow, "CatalogClient", return_value=self.api))
         self.enterContext(patch.object(config_flow, "async_get_emitters", return_value=["infrared.fixture_tx"]))
         self.enterContext(patch.object(config_flow, "async_get_receivers", return_value=["infrared.fixture_rx"]))
         self.send = self.enterContext(patch.object(config_flow, "async_send_command", new_callable=AsyncMock))
@@ -74,10 +75,7 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
             return lambda: self._callbacks.remove(receive)
 
         self.enterContext(patch.object(signals, "async_subscribe_receiver", side_effect=subscribe))
-        flow = await self.hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
-        result = await self.hass.config_entries.flow.async_configure(
-            flow["flow_id"], {"url": "https://fixture.invalid", "token": "a" * 32},
-        )
+        result = await self.hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
         self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
         self.entry = result["result"]
         self.assertEqual(self.entry.state, ConfigEntryState.LOADED)
@@ -99,8 +97,8 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
     async def _choose(self, destination):
         return await self.manager.async_configure(self.flow_id, {"next_step_id": destination})
 
-    async def _capture(self, fixture, command=None):
-        progress = await self.manager.async_configure(self.flow_id, {})
+    async def _capture(self, fixture, command=None, action="capture"):
+        progress = await self._choose(action)
         self.assertEqual(progress["type"], FlowResultType.SHOW_PROGRESS)
         if command is not None:
             self.assertEqual(progress["progress_action"], "listening_for_command")
@@ -115,15 +113,16 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         return await self.manager.async_configure(self.flow_id)
 
     async def test_lookup_transmit_only_and_save(self):
-        method = await self._add()
-        self.assertEqual(method["menu_options"], ["lookup"])
+        lookup = await self._add()
+        self.assertEqual(lookup["step_id"], "lookup")
         self.api.search.return_value = {"devices": [{**SPEAKER, "coverage": "playable"}], "next_offset": None}
-        await self._choose("lookup")
-        await self.manager.async_configure(self.flow_id, {"query": "Fixture Speaker"})
-        await self._choose("choose_profile")
+        result = await self.manager.async_configure(
+            self.flow_id, {"brand": " Fixture ", "model": "Speaker", "device_type": "19"},
+        )
+        self.assertEqual(result["step_id"], "choose_profile")
+        self.api.search.assert_awaited_once_with(brand="Fixture", model="Speaker", device_type=19, offset=0)
         await self.manager.async_configure(self.flow_id, {"device": "1"})
-        await self._choose("confirm")
-        result = await self.manager.async_configure(self.flow_id, {})
+        result = await self._choose("save")
         self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
         self.assertEqual(self.entry.get_subentries_of_type(APPLIANCE)[0].data[CONF_PROFILE], PROFILE)
         self.send.assert_not_awaited()
@@ -132,7 +131,29 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.hass.states.async_entity_ids("remote"))
         self.assertTrue(self.hass.states.async_entity_ids("button"))
 
-    async def test_match_prompts_for_followup_and_requires_confirmation(self):
+    async def test_public_setup_uses_no_credentials(self):
+        self.assertEqual(self.entry.unique_id, config_flow.DEFAULT_URL)
+        self.assertEqual(self.entry.data, {})
+        self.client.assert_called_once_with(config_flow.async_get_clientsession.return_value)
+        self.api.metadata.assert_awaited_once()
+
+    async def test_lookup_requires_a_filter_and_keeps_it_across_pages(self):
+        self.api.search.side_effect = [
+            {"devices": [{**SPEAKER, "coverage": "metadata-only"}], "next_offset": 25},
+            {"devices": [{**SPEAKER, "coverage": "playable"}], "next_offset": None},
+        ]
+        await self._add()
+        result = await self.manager.async_configure(self.flow_id, {"brand": " "})
+        self.assertEqual(result["errors"], {"base": "missing_filters"})
+        self.api.search.assert_not_awaited()
+        result = await self.manager.async_configure(self.flow_id, {"device_type": "19"})
+        self.assertEqual(result["menu_options"], ["lookup_more", "lookup"])
+        self.api.search.assert_awaited_once_with(brand=None, model=None, device_type=19, offset=0)
+        result = await self._choose("lookup_more")
+        self.assertEqual(result["step_id"], "choose_profile")
+        self.api.search.assert_awaited_with(brand=None, model=None, device_type=19, offset=25)
+
+    async def test_match_listens_immediately_and_allows_testing_before_save(self):
         self.api.match.side_effect = [
             {"catalog": CATALOG, "status": "ambiguous", "next_command": "Mute",
              "candidates": [{"models": [SPEAKER, ALIAS]}, {"models": [RECEIVER]}]},
@@ -140,12 +161,9 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
              "candidates": [{"models": [SPEAKER, ALIAS]}]},
         ]
         await self._add(receiver=True)
-        self.assertEqual((await self._choose("capture"))["step_id"], "capture_any")
         first = await self._capture(SIGNALS["initial"])
         self.assertIn("capture", first["menu_options"])
         self.assertIn("Mute", first["description_placeholders"]["result"])
-        again = await self._choose("capture")
-        self.assertEqual(again["description_placeholders"]["command"], "Mute")
         result = await self._capture(SIGNALS["followup"], command="Mute")
         self.assertIn("choose_profile", result["menu_options"])
         self.api.match.assert_awaited_with([SIGNALS["initial"], SIGNALS["followup"]])
@@ -156,7 +174,7 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         await self._choose("test_command")
         await self.manager.async_configure(self.flow_id, {"command": "VolumeDown"})
         self.send.assert_awaited_once()
-        result = await self.manager.async_configure(self.flow_id, {})
+        result = await self._choose("save")
         self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
         self.assertEqual(len(self.entry.get_subentries_of_type(APPLIANCE)), 1)
 
@@ -169,16 +187,12 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
              "candidates": [{"models": [SPEAKER, ALIAS]}]},
         ]
         await self._add(receiver=True)
-        await self._choose("capture")
         result = await self._capture(SIGNALS["initial"])
         self.assertIn("capture_any", result["menu_options"])
-        self.assertEqual((await self._choose("capture_any"))["step_id"], "capture_any")
-        result = await self._capture(SIGNALS["unknown"])
+        result = await self._capture(SIGNALS["unknown"], action="capture_any")
         self.api.match.assert_awaited_with([SIGNALS["initial"], SIGNALS["unknown"]])
         self.assertIn("capture", result["menu_options"])
         self.assertIn("capture_any", result["menu_options"])
-        again = await self._choose("capture")
-        self.assertEqual(again["description_placeholders"]["command"], "Mute")
         result = await self._capture(SIGNALS["followup"], command="Mute")
         self.assertIn("choose_profile", result["menu_options"])
         self.api.match.assert_awaited_with([SIGNALS["initial"], SIGNALS["followup"]])
@@ -190,7 +204,6 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
             "candidates": [{"models": [SPEAKER]}, {"models": [RECEIVER]}],
         }
         await self._add(receiver=True)
-        await self._choose("capture")
         raw = Samsung36Command(address=0x0CF0, command=0x01EE1).get_raw_timings()[:-1]
         noisy = [
             (abs(timing) + (index % 5 - 2) * 30) * (1 if index % 2 == 0 else -1)
@@ -214,7 +227,6 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         ]
         await self._add(receiver=True)
         for _ in range(4):
-            await self._choose("capture")
             result = await self._capture(SIGNALS["initial"])
         self.assertIn("choose_profile", result["menu_options"])
         self.assertNotIn("capture", result["menu_options"])
@@ -223,7 +235,6 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
     async def test_aborting_capture_removes_native_listener(self):
         await self._add(receiver=True)
         await self._choose("capture")
-        await self.manager.async_configure(self.flow_id, {})
         await asyncio.sleep(0)
         self.assertEqual(len(self._callbacks), 1)
         self.manager.async_abort(self.flow_id)
@@ -316,12 +327,9 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
                 )
                 self.flow_id = result["flow_id"]
                 await self.manager.async_configure(self.flow_id, {"emitter": emitter})
-            await self._choose("lookup")
-            await self.manager.async_configure(self.flow_id, {"query": "Fixture Speaker"})
-            await self._choose("choose_profile")
+            await self.manager.async_configure(self.flow_id, {"brand": "Fixture", "model": "Speaker"})
             await self.manager.async_configure(self.flow_id, {"device": "1"})
-            await self._choose("confirm")
-            await self.manager.async_configure(self.flow_id, {})
+            await self._choose("save")
             await self.hass.async_block_till_done()
             for notify in subscriptions["tele/fixture_bridge/LWT"]:
                 notify(SimpleNamespace(payload="Online"))

@@ -2,16 +2,11 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect the catalog",
-        "data": {
-          "url": "Catalog URL",
-          "token": "Access token"
-        }
+        "title": "Connect to the infrared catalog",
+        "description": "Submit to retry the connection to the public catalog."
       }
     },
     "error": {
-      "invalid_url": "Enter an HTTPS origin, for example https://ir.example.org.",
-      "invalid_auth": "The catalog rejected the access token.",
       "cannot_connect": "Could not connect to a compatible catalog."
     },
     "abort": {
@@ -36,13 +31,16 @@
           "title": "Find the appliance",
           "menu_options": {
             "capture": "Match from remote press",
-            "lookup": "Look up brand and model"
+            "lookup": "Search the catalog"
           }
         },
         "lookup": {
-          "title": "Look up brand and model",
+          "title": "Search the catalog",
+          "description": "Enter a brand or model, choose a device type, or combine filters.",
           "data": {
-            "query": "Brand and model, or model prefix"
+            "brand": "Brand",
+            "model": "Model",
+            "device_type": "Device type"
           }
         },
         "lookup_results": {
@@ -53,14 +51,6 @@
             "lookup": "Search again"
           }
         },
-        "capture_any": {
-          "title": "Match from remote press",
-          "description": "Start listening, then point the remote at the receiver and press a button once."
-        },
-        "capture": {
-          "title": "Capture another button",
-          "description": "Start listening, then press {command} once."
-        },
         "capture_result": {
           "title": "Capture result",
           "description": "{result}",
@@ -69,7 +59,7 @@
             "capture_any": "Capture a different button",
             "choose_profile": "Select a model",
             "restart_capture": "Start a new capture",
-            "lookup": "Look up brand and model"
+            "lookup": "Search the catalog"
           }
         },
         "choose_profile": {
@@ -81,8 +71,8 @@
         "prepare_save": {
           "title": "Review {model}",
           "menu_options": {
-            "test_command": "Test a command",
-            "confirm": "Continue to confirmation"
+            "save": "Add appliance",
+            "test_command": "Test a command"
           }
         },
         "test_command": {
@@ -91,18 +81,17 @@
           "data": {
             "command": "Command to send"
           }
-        },
-        "confirm": {
-          "title": "Add appliance",
-          "description": "Save the profile for {model} in Home Assistant."
         }
       },
       "progress": {
-        "listening": "Listening for one infrared button press.",
+        "listening": "Listening. Point the remote at the receiver and press a button once.",
         "listening_for_command": "Listening. Press {command} once."
       },
       "error": {
         "cannot_connect": "Could not reach the catalog.",
+        "device_types_unavailable": "Could not load device types. You can still search by brand or model.",
+        "missing_filters": "Enter at least one search filter.",
+        "filter_too_long": "Shorten this search filter to 160 UTF-8 bytes or fewer.",
         "no_profiles": "No usable profiles matched.",
         "catalog_changed": "The catalog changed during setup. Search again.",
         "send_failed": "Could not send this command through the selected emitter."

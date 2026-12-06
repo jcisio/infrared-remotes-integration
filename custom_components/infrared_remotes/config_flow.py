@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 import voluptuous as vol
-from infrared_remotes_client import CatalogAuthError, CatalogClient, CatalogError, catalog_url
+from infrared_remotes_client import DEFAULT_URL, CatalogClient, CatalogError
 
 from homeassistant.components.infrared import (
     async_get_emitters,
@@ -27,9 +27,6 @@ from homeassistant.helpers.selector import (
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
-    TextSelector,
-    TextSelectorConfig,
-    TextSelectorType,
 )
 
 from .const import (
@@ -58,38 +55,16 @@ class InfraredRemotesConfigFlow(ConfigFlow, domain=DOMAIN):
         return {BRIDGE: TasmotaBridgeFlow, APPLIANCE: ApplianceFlow}
 
     async def async_step_user(self, user_input: dict | None = None) -> ConfigFlowResult:
-        errors = {}
-        if user_input is not None:
-            try:
-                url = catalog_url(user_input[CONF_URL])
-                token = user_input[CONF_TOKEN].strip()
-                if len(token) < 32 or not token.isascii() or not token.isprintable() or ' ' in token:
-                    return self._show_user({"base": "invalid_auth"})
-                client = CatalogClient(async_get_clientsession(self.hass), url, token)
-                await client.metadata()
-            except ValueError:
-                errors["base"] = "invalid_url"
-            except CatalogAuthError:
-                errors["base"] = "invalid_auth"
-            except CatalogError:
-                errors["base"] = "cannot_connect"
-            else:
-                await self.async_set_unique_id(url)
-                self._abort_if_unique_id_configured()
-                return self.async_create_entry(
-                    title="Infrared remotes", data={CONF_URL: url, CONF_TOKEN: token},
-                )
-        return self._show_user(errors)
-
-    def _show_user(self, errors: dict[str, str]) -> ConfigFlowResult:
-        return self.async_show_form(
-            step_id="user",
-            data_schema=vol.Schema({
-                vol.Required(CONF_URL): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
-                vol.Required(CONF_TOKEN): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
-            }),
-            errors=errors,
-        )
+        await self.async_set_unique_id(DEFAULT_URL)
+        self._abort_if_unique_id_configured()
+        try:
+            await CatalogClient(async_get_clientsession(self.hass)).metadata()
+        except CatalogError:
+            return self.async_show_form(
+                step_id="user", data_schema=vol.Schema({}),
+                errors={"base": "cannot_connect"},
+            )
+        return self.async_create_entry(title="Infrared remotes", data={})
 
 
 class TasmotaBridgeFlow(ConfigSubentryFlow):
@@ -138,16 +113,19 @@ class ApplianceFlow(ConfigSubentryFlow):
         self._capture_command: str | None = None
         self._results: dict[str, str] = {}
         self._next_offset: int | None = None
-        self._query = ""
+        self._filters: dict[str, str] = {}
+        self._device_types: dict[str, str] | None = None
         self._offset = 0
         self._profile: dict = {}
         self._expected_catalog: dict | None = None
 
     def _client(self) -> CatalogClient:
-        entry = self._get_entry()
-        return CatalogClient(
-            async_get_clientsession(self.hass), entry.data[CONF_URL], entry.data[CONF_TOKEN],
-        )
+        data = self._get_entry().data
+        session = async_get_clientsession(self.hass)
+        url = data.get(CONF_URL, DEFAULT_URL)
+        if url == DEFAULT_URL:
+            return CatalogClient(session)
+        return CatalogClient(session, url, data.get(CONF_TOKEN))
 
     def _hardware_choices(self, entities: list[str]) -> dict[str, str]:
         result = {}
@@ -163,6 +141,8 @@ class ApplianceFlow(ConfigSubentryFlow):
             return self.async_abort(reason="no_emitters")
         if user_input is not None:
             self._hardware = user_input
+            if not self._hardware.get(CONF_RECEIVER):
+                return await self.async_step_lookup()
             return await self.async_step_method()
         fields = {vol.Required(CONF_EMITTER): choices(emitters)}
         if receivers:
@@ -177,31 +157,58 @@ class ApplianceFlow(ConfigSubentryFlow):
 
     async def async_step_lookup(self, user_input: dict | None = None) -> SubentryFlowResult:
         self._expected_catalog = None
-        if user_input is not None:
-            self._query = user_input["query"].strip()
-            self._offset = 0
-            return await self._lookup_page()
-        return self._lookup_form()
+        if user_input is None:
+            return await self._lookup_form()
+        self._filters = {key: value.strip() for key, value in user_input.items() if value.strip()}
+        if not self._filters:
+            return await self._lookup_form({"base": "missing_filters"})
+        errors = {
+            key: "filter_too_long" for key in ("brand", "model")
+            if len(self._filters.get(key, "").encode("utf-8")) > 160
+        }
+        if errors:
+            return await self._lookup_form(errors)
+        self._offset = 0
+        return await self._lookup_page()
 
-    def _lookup_form(self, error: str | None = None) -> SubentryFlowResult:
+    async def _lookup_form(self, errors: dict[str, str] | None = None) -> SubentryFlowResult:
+        errors = errors or {}
+        if self._device_types is None:
+            try:
+                data = await self._client().device_types()
+            except CatalogError:
+                errors.setdefault("base", "device_types_unavailable")
+            else:
+                self._device_types = {str(item["id"]): item["label"] for item in data["device_types"]}
+        fields = {vol.Optional("brand"): str, vol.Optional("model"): str}
+        if self._device_types:
+            fields[vol.Optional("device_type")] = choices(self._device_types)
         return self.async_show_form(
             step_id="lookup",
-            data_schema=vol.Schema({vol.Required("query"): vol.All(str, vol.Length(min=1, max=160))}),
-            errors={"base": error} if error else {},
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), self._filters),
+            errors=errors,
         )
 
     async def _lookup_page(self) -> SubentryFlowResult:
         try:
-            page = await self._client().search(self._query, self._offset)
+            device_type = self._filters.get("device_type")
+            page = await self._client().search(
+                brand=self._filters.get("brand"),
+                model=self._filters.get("model"),
+                device_type=int(device_type) if device_type is not None else None,
+                offset=self._offset,
+            )
         except CatalogError:
-            return self._lookup_form("cannot_connect")
+            return await self._lookup_form({"base": "cannot_connect"})
         self._results = {
             str(model["id"]): f'{model["brand"]} {model["model"]}'
             for model in page["devices"] if model["coverage"] in {"playable", "partial"}
         }
         self._next_offset = page.get("next_offset")
-        if not self._results and self._next_offset is None:
-            return self._lookup_form("no_profiles")
+        if self._next_offset is None:
+            if self._results:
+                return await self.async_step_choose_profile()
+            return await self._lookup_form({"base": "no_profiles"})
         return await self.async_step_lookup_results()
 
     async def async_step_lookup_results(self, _input: dict | None = None) -> SubentryFlowResult:
@@ -214,31 +221,21 @@ class ApplianceFlow(ConfigSubentryFlow):
 
     async def async_step_lookup_more(self, _input: dict | None = None) -> SubentryFlowResult:
         if self._next_offset is None:
-            return self._lookup_form("no_profiles")
+            return await self._lookup_form({"base": "no_profiles"})
         self._offset = self._next_offset
         return await self._lookup_page()
 
-    async def async_step_capture(self, user_input: dict | None = None) -> SubentryFlowResult:
+    async def async_step_capture(self, _input: dict | None = None) -> SubentryFlowResult:
         if not self._hardware.get(CONF_RECEIVER):
             return await self.async_step_method()
-        command = self._match.get("next_command")
-        if command is None:
-            return await self.async_step_capture_any(user_input)
-        if user_input is not None:
-            self._capture_command = command
-            return await self.async_step_listen()
-        return self.async_show_form(
-            step_id="capture", data_schema=vol.Schema({}),
-            description_placeholders={"command": command}, last_step=False,
-        )
+        self._capture_command = self._match.get("next_command")
+        return await self.async_step_listen()
 
-    async def async_step_capture_any(self, user_input: dict | None = None) -> SubentryFlowResult:
+    async def async_step_capture_any(self, _input: dict | None = None) -> SubentryFlowResult:
         if not self._hardware.get(CONF_RECEIVER):
             return await self.async_step_method()
-        if user_input is not None:
-            self._capture_command = None
-            return await self.async_step_listen()
-        return self.async_show_form(step_id="capture_any", data_schema=vol.Schema({}), last_step=False)
+        self._capture_command = None
+        return await self.async_step_listen()
 
     async def async_step_listen(self, _input: dict | None = None) -> SubentryFlowResult:
         if self._capture_task is None:
@@ -340,7 +337,8 @@ class ApplianceFlow(ConfigSubentryFlow):
                 error = "cannot_connect"
             else:
                 if self._expected_catalog is not None and profile["catalog"] != self._expected_catalog:
-                    return await self._lookup_after_change()
+                    self._expected_catalog = None
+                    return await self._lookup_form({"base": "catalog_changed"})
                 if profile["device"]["commands"]:
                     self._profile = profile
                     return await self.async_step_prepare_save()
@@ -351,13 +349,9 @@ class ApplianceFlow(ConfigSubentryFlow):
             errors={"base": error} if error else {},
         )
 
-    async def _lookup_after_change(self) -> SubentryFlowResult:
-        self._expected_catalog = None
-        return self._lookup_form("catalog_changed")
-
     async def async_step_prepare_save(self, _input: dict | None = None) -> SubentryFlowResult:
         return self.async_show_menu(
-            step_id="prepare_save", menu_options=["test_command", "confirm"],
+            step_id="prepare_save", menu_options=["save", "test_command"],
             description_placeholders={"model": self._title()},
         )
 
@@ -371,7 +365,7 @@ class ApplianceFlow(ConfigSubentryFlow):
             except (HomeAssistantError, ValueError):
                 error = "send_failed"
             else:
-                return await self.async_step_confirm()
+                return await self.async_step_prepare_save()
         return self.async_show_form(
             step_id="test_command",
             data_schema=vol.Schema({vol.Required("command"): choices({name: name for name in commands})}),
@@ -382,12 +376,7 @@ class ApplianceFlow(ConfigSubentryFlow):
         device = self._profile["device"]
         return f'{device["brand"]} {device["model"]}'
 
-    async def async_step_confirm(self, user_input: dict | None = None) -> SubentryFlowResult:
-        if user_input is not None:
-            return self.async_create_entry(
-                title=self._title(), data={**self._hardware, CONF_PROFILE: self._profile},
-            )
-        return self.async_show_form(
-            step_id="confirm", data_schema=vol.Schema({}),
-            description_placeholders={"model": self._title()}, last_step=True,
+    async def async_step_save(self, _input: dict | None = None) -> SubentryFlowResult:
+        return self.async_create_entry(
+            title=self._title(), data={**self._hardware, CONF_PROFILE: self._profile},
         )
