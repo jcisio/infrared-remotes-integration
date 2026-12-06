@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 import voluptuous as vol
+from infrared_remotes_client import CatalogAuthError, CatalogClient, CatalogError, catalog_url
 
 from homeassistant.components.infrared import (
     async_get_emitters,
@@ -31,7 +32,6 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from .catalog import CatalogAuthError, CatalogClient, CatalogError, catalog_url
 from .const import (
     APPLIANCE, BRIDGE, CONF_EMITTER, CONF_MQTT_TOPIC, CONF_PROFILE, CONF_RECEIVER,
     CONF_TOKEN, DOMAIN, MAX_CAPTURES,
