@@ -1,6 +1,7 @@
 """Set up a catalog and add appliances with lookup or native IR capture."""
 
 import asyncio
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -31,7 +32,10 @@ from homeassistant.helpers.selector import (
 )
 
 from .catalog import CatalogAuthError, CatalogClient, CatalogError, catalog_url
-from .const import APPLIANCE, CONF_EMITTER, CONF_PROFILE, CONF_RECEIVER, CONF_TOKEN, DOMAIN, MAX_CAPTURES
+from .const import (
+    APPLIANCE, BRIDGE, CONF_EMITTER, CONF_MQTT_TOPIC, CONF_PROFILE, CONF_RECEIVER,
+    CONF_TOKEN, DOMAIN, MAX_CAPTURES,
+)
 from .signals import ProfileCommand, capture_frame
 
 
@@ -51,7 +55,7 @@ class InfraredRemotesConfigFlow(ConfigFlow, domain=DOMAIN):
     def async_get_supported_subentry_types(
         cls, config_entry: ConfigEntry,
     ) -> dict[str, type[ConfigSubentryFlow]]:
-        return {APPLIANCE: ApplianceFlow}
+        return {BRIDGE: TasmotaBridgeFlow, APPLIANCE: ApplianceFlow}
 
     async def async_step_user(self, user_input: dict | None = None) -> ConfigFlowResult:
         errors = {}
@@ -83,6 +87,40 @@ class InfraredRemotesConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema({
                 vol.Required(CONF_URL): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
                 vol.Required(CONF_TOKEN): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+            }),
+            errors=errors,
+        )
+
+
+class TasmotaBridgeFlow(ConfigSubentryFlow):
+    """Register a Tasmota bridge using its existing MQTT device topic."""
+
+    async def async_step_user(self, user_input: dict | None = None) -> SubentryFlowResult:
+        entries = self.hass.config_entries
+        if not entries.async_has_entries("mqtt", include_disabled=False, include_ignore=False):
+            return self.async_abort(reason="mqtt_required")
+        errors = {}
+        if user_input is not None:
+            topic = user_input[CONF_MQTT_TOPIC].strip()
+            if re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", topic) is None:
+                errors[CONF_MQTT_TOPIC] = "invalid_topic"
+            elif any(
+                bridge.unique_id == topic
+                for entry in entries.async_entries(DOMAIN)
+                for bridge in entry.get_subentries_of_type(BRIDGE)
+            ):
+                errors[CONF_MQTT_TOPIC] = "duplicate_topic"
+            else:
+                return self.async_create_entry(
+                    title=f"Tasmota {topic}",
+                    data={CONF_MQTT_TOPIC: topic, CONF_RECEIVER: user_input[CONF_RECEIVER]},
+                    unique_id=topic,
+                )
+        return self.async_show_form(
+            step_id="user",
+            data_schema=vol.Schema({
+                vol.Required(CONF_MQTT_TOPIC): str,
+                vol.Required(CONF_RECEIVER, default=True): bool,
             }),
             errors=errors,
         )

@@ -7,3 +7,5 @@ CONF_RECEIVER = "receiver"
 CONF_PROFILE = "profile"
 APPLIANCE = "appliance"
 MAX_CAPTURES = 4
+BRIDGE = "tasmota_bridge"
+CONF_MQTT_TOPIC = "mqtt_topic"

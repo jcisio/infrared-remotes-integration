@@ -5,16 +5,21 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from homeassistant import loader
+from homeassistant import auth, loader
+from homeassistant.components import infrared, mqtt
+from homeassistant.components.http.server import HomeAssistantHTTP
+from homeassistant.components.media_player import MediaPlayerEntityFeature
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.config_entries import ConfigEntries, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import device_registry, entity_registry, frame
+from homeassistant.helpers import device_registry, entity_registry, frame, restore_state
 
 from custom_components.infrared_remotes import config_flow, signals
-from custom_components.infrared_remotes.const import APPLIANCE, CONF_PROFILE, DOMAIN
+from custom_components.infrared_remotes.const import APPLIANCE, BRIDGE, CONF_PROFILE, DOMAIN
 
 SIGNALS = json.loads((Path(__file__).parent / "fixtures/matching.json").read_text())
 CATALOG = {"schema_version": 2, "archive_revision": "fixture-revision"}
@@ -39,6 +44,7 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
             Path(__file__).resolve().parents[1] / "custom_components", target_is_directory=True,
         )
         self.hass = HomeAssistant(self.temp)
+        self.enterContext(patch.object(HomeAssistantHTTP, "async_bind", new_callable=AsyncMock))
         loader.async_setup(self.hass)
         frame.async_setup(self.hass)
         device_registry.async_setup(self.hass)
@@ -48,7 +54,9 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(
             device_registry.async_load(self.hass, load_empty=True),
             entity_registry.async_load(self.hass, load_empty=True),
+            restore_state.async_load(self.hass, load_empty=True),
         )
+        self.hass.auth = await auth.auth_manager_from_config(self.hass, [], [])
         self.api = AsyncMock()
         self.api.metadata.return_value = CATALOG
         self.api.profile.return_value = PROFILE
@@ -155,3 +163,112 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertFalse(self._callbacks)
         self.api.match.assert_not_awaited()
+
+    async def test_native_tasmota_emitter_and_receiver(self):
+        subscriptions = {}
+        original_has_entries = self.hass.config_entries.async_has_entries
+
+        async def subscribe(_hass, topic, receive):
+            subscriptions.setdefault(topic, []).append(receive)
+            return lambda: subscriptions[topic].remove(receive)
+
+        def has_entries(domain, **kwargs):
+            return domain == "mqtt" or original_has_entries(domain, **kwargs)
+
+        with (
+            patch.object(self.hass.config_entries, "async_has_entries", side_effect=has_entries),
+            patch.object(mqtt, "async_wait_for_mqtt_client", new=AsyncMock(return_value=True)),
+            patch.object(mqtt, "async_subscribe", side_effect=subscribe),
+            patch.object(mqtt, "async_subscribe_connection_status"),
+            patch.object(mqtt, "async_publish", new_callable=AsyncMock) as publish,
+        ):
+            result = await self.manager.async_init(
+                (self.entry.entry_id, BRIDGE), context={"source": "user"},
+            )
+            flow_id = result["flow_id"]
+            invalid = await self.manager.async_configure(flow_id, {"mqtt_topic": "+", "receiver": True})
+            self.assertEqual(invalid["errors"]["mqtt_topic"], "invalid_topic")
+            result = await self.manager.async_configure(
+                flow_id, {"mqtt_topic": "fixture_bridge", "receiver": True},
+            )
+            self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
+            await self.hass.async_block_till_done()
+            (emitter,) = infrared.async_get_emitters(self.hass)
+            (receiver,) = infrared.async_get_receivers(self.hass)
+            self.assertEqual(self.hass.states.get(emitter).state, "unavailable")
+            for notify in subscriptions["tele/fixture_bridge/LWT"]:
+                notify(SimpleNamespace(payload="Online"))
+            command = signals.ProfileCommand(PROFILE["device"]["commands"][0]["pronto"])
+            await infrared.async_send_command(self.hass, emitter, command)
+            publish.assert_awaited_once_with(
+                self.hass, "cmnd/fixture_bridge/irsend", "38,421", retain=False,
+            )
+
+            captures = []
+            def capture(signal):
+                captures.append(signal.timings)
+                return True
+
+            unsubscribe = infrared.async_subscribe_receiver(self.hass, receiver, capture)
+            receive, = subscriptions["tele/fixture_bridge/RESULT"]
+            data = json.dumps({"IrReceived": {"RawData": [9000, 4500, 560, 560, 560, 1690, 560]}})
+            receive(SimpleNamespace(retain=True, payload=data))
+            self.assertEqual(captures, [])
+            receive(SimpleNamespace(retain=False, payload=data))
+            self.assertEqual(captures, [[9000, -4500, 560, -560, 560, -1690, 560]])
+            unsubscribe()
+
+            for notify in subscriptions["tele/fixture_bridge/LWT"]:
+                notify(SimpleNamespace(payload="Offline"))
+            with self.assertRaises(HomeAssistantError):
+                await infrared.async_send_command(self.hass, emitter, command)
+            self.assertEqual(publish.await_count, 1)
+
+            media_profile = {
+                **PROFILE,
+                "device": {
+                    **PROFILE["device"],
+                    "metadata": {
+                        "power": {"type": "toggle", "toggle": ["PowerToggle"]},
+                        "inputs": {"list": [{"name": "Optical", "commands": ["Optical", "Optical"]}]},
+                        "timing": {"interKeyDelay": 0},
+                    },
+                    "commands": [
+                        {"name": name, "pronto": "0000 006D 0001 0000 0010 0100"}
+                        for name in ("VolumeDown", "VolumeUp", "PowerToggle", "Optical")
+                    ],
+                },
+            }
+            self.api.profile.return_value = media_profile
+            self.api.search.return_value = {
+                "devices": [{**SPEAKER, "coverage": "playable"}], "next_offset": None,
+            }
+            with patch.object(config_flow, "async_get_emitters", return_value=[emitter]):
+                result = await self.manager.async_init(
+                    (self.entry.entry_id, APPLIANCE), context={"source": "user"},
+                )
+                self.flow_id = result["flow_id"]
+                await self.manager.async_configure(self.flow_id, {"emitter": emitter})
+            await self._choose("lookup")
+            await self.manager.async_configure(self.flow_id, {"query": "Fixture Speaker"})
+            await self._choose("choose_profile")
+            await self.manager.async_configure(self.flow_id, {"device": "1"})
+            await self._choose("confirm")
+            await self.manager.async_configure(self.flow_id, {})
+            await self.hass.async_block_till_done()
+            for notify in subscriptions["tele/fixture_bridge/LWT"]:
+                notify(SimpleNamespace(payload="Online"))
+            await self.hass.async_block_till_done()
+            (player_id,) = self.hass.states.async_entity_ids("media_player")
+            supported = self.hass.states.get(player_id).attributes["supported_features"]
+            self.assertTrue(supported & MediaPlayerEntityFeature.VOLUME_STEP)
+            self.assertTrue(supported & MediaPlayerEntityFeature.SELECT_SOURCE)
+            self.assertFalse(supported & (MediaPlayerEntityFeature.TURN_ON | MediaPlayerEntityFeature.TURN_OFF))
+            self.api.reset_mock()
+            await self.hass.services.async_call(
+                "media_player", "select_source",
+                {"entity_id": player_id, "source": "Optical"}, blocking=True,
+            )
+            self.assertEqual(publish.await_count, 3)
+            self.assertEqual(self.hass.states.get(player_id).attributes["source"], "Optical")
+            self.api.profile.assert_not_awaited()
