@@ -17,7 +17,7 @@ Open the integration in **Settings → Marketplace** using the link above, selec
 3. Choose **Add appliance** and select your emitter. Use **Search the catalog** to look up a brand, model, or device type, or select a receiver and choose **Match from remote press**. Listening starts immediately. Press a button once and follow any prompts.
 4. Review the match, optionally test a command, and select **Add appliance** to save.
 
-Profiles with volume controls also get a media player entity.
+Every imported appliance gets a remote entity and command buttons. Supported media profiles also get a media player entity when a native control is available, such as volume steps, discrete power, direct source selection, or playback. The catalog type and verified profiles determine the default media player device class.
 
 ## Tests
 

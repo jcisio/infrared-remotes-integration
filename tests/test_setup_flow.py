@@ -137,6 +137,100 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         self.client.assert_called_once_with(config_flow.async_get_clientsession.return_value)
         self.api.metadata.assert_awaited_once()
 
+    async def test_native_media_mapping_and_generic_fallback(self):
+        feature = MediaPlayerEntityFeature
+        volume = ("VolumeUp", "VolumeDown")
+        cases = (
+            (1, ("Play", "Pause", "Stop"), {}, "tv", feature.PLAY | feature.PAUSE | feature.STOP),
+            (5, volume, {}, "receiver", feature.VOLUME_STEP),
+            (7, ("PowerOn",), {"power": {"type": "discrete", "on": ["PowerOn"]}},
+             "projector", feature.TURN_ON),
+            (19, volume, {}, "speaker", feature.VOLUME_STEP),
+            (19, volume, {}, None, feature.VOLUME_STEP),
+            (4, ("Play",), {}, None, feature.PLAY),
+            (30, ("InputHDMI1", "Play"), {"inputs": {"list": [
+                {"name": "HDMI 1", "commands": ["InputHDMI1"]},
+            ]}}, None, feature.SELECT_SOURCE),
+            (30, volume, {}, None, 0),
+            (12, ("PowerToggle",), {"power": {"type": "toggle", "toggle": ["PowerToggle"]}}, None, 0),
+            (24, volume, {}, None, 0),
+            (45, volume, {}, None, 0),
+            (None, volume, {}, None, 0),
+            (1, ("ChannelUp",), {}, None, 0),
+            (1, ("ChannelUp", "ChannelDown"), {}, None, 0),
+        )
+        registry = entity_registry.async_get(self.hass)
+        for index, (device_type, commands, metadata, device_class, features) in enumerate(cases):
+            with self.subTest(device_type=device_type, commands=commands):
+                device_id = 265203 if device_class == "speaker" else index + 10
+                device = {**SPEAKER, "id": device_id, "model": f"Test {device_id}", "coverage": "playable"}
+                pronto = PROFILE["device"]["commands"][0]["pronto"]
+                self.api.search.return_value = {"devices": [device], "next_offset": None}
+                self.api.profile.return_value = {**PROFILE, "device": {
+                    **device,
+                    "metadata": {**metadata, "deviceType": device_type},
+                    "commands": [{"name": name, "pronto": pronto} for name in commands],
+                }}
+                await self._add()
+                await self.manager.async_configure(self.flow_id, {"model": device["model"]})
+                await self.manager.async_configure(self.flow_id, {"device": str(device_id)})
+                result = await self._choose("save")
+                self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
+                await self.hass.async_block_till_done()
+                subentry = next(s for s in self.entry.get_subentries_of_type(APPLIANCE)
+                                if s.data[CONF_PROFILE]["device"]["id"] == device_id)
+                unique_id = subentry.subentry_id
+                self.assertIsNotNone(registry.async_get_entity_id("remote", DOMAIN, f"{unique_id}:remote"))
+                self.assertIsNotNone(registry.async_get_entity_id("button", DOMAIN, f"{unique_id}:button:{commands[0]}"))
+                player_id = registry.async_get_entity_id("media_player", DOMAIN, f"{unique_id}:media_player")
+                if features:
+                    attributes = self.hass.states.get(player_id).attributes
+                    self.assertEqual(attributes.get("device_class"), device_class)
+                    self.assertEqual(attributes["supported_features"], features)
+                else:
+                    self.assertIsNone(player_id)
+
+    async def test_tv_channel_actions_and_mute_toggle(self):
+        waveforms = {
+            "ChannelUp": "0000 006D 0001 0000 0010 0100",
+            "ChannelDown": "0000 006D 0001 0000 0020 0100",
+            "Mute": "0000 006D 0001 0000 0030 0100",
+        }
+        self.api.profile.return_value = {**PROFILE, "device": {
+            **PROFILE["device"],
+            "metadata": {"deviceType": 1},
+            "commands": [{"name": name, "pronto": pronto} for name, pronto in waveforms.items()],
+        }}
+        self.api.search.return_value = {
+            "devices": [{**SPEAKER, "coverage": "playable"}], "next_offset": None,
+        }
+        self.hass.states.async_set("infrared.fixture_tx", "unknown")
+        await self._add()
+        await self.manager.async_configure(self.flow_id, {"model": "Speaker"})
+        await self.manager.async_configure(self.flow_id, {"device": "1"})
+        result = await self._choose("save")
+        self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
+        await self.hass.async_block_till_done()
+
+        (player_id,) = self.hass.states.async_entity_ids("media_player")
+        features = self.hass.states.get(player_id).attributes["supported_features"]
+        self.assertEqual(features, MediaPlayerEntityFeature.NEXT_TRACK | MediaPlayerEntityFeature.PREVIOUS_TRACK)
+        registry = entity_registry.async_get(self.hass)
+        (subentry,) = self.entry.get_subentries_of_type(APPLIANCE)
+        mute_id = registry.async_get_entity_id("button", DOMAIN, f"{subentry.subentry_id}:button:Mute")
+        with patch.object(infrared.helpers, "async_send_command", new_callable=AsyncMock) as send:
+            await self.hass.services.async_call(
+                "media_player", "media_next_track", {"entity_id": player_id}, blocking=True,
+            )
+            await self.hass.services.async_call(
+                "media_player", "media_previous_track", {"entity_id": player_id}, blocking=True,
+            )
+            await self.hass.services.async_call("button", "press", {"entity_id": mute_id}, blocking=True)
+            self.assertEqual(
+                [call.args[2].get_raw_timings() for call in send.await_args_list],
+                [[421], [841], [1262]],
+            )
+
     async def test_lookup_requires_a_filter_and_keeps_it_across_pages(self):
         self.api.search.side_effect = [
             {"devices": [{**SPEAKER, "coverage": "metadata-only"}], "next_offset": 25},
@@ -307,13 +401,14 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
                 "device": {
                     **PROFILE["device"],
                     "metadata": {
+                        "deviceType": 19,
                         "power": {"type": "toggle", "toggle": ["PowerToggle"]},
                         "inputs": {"list": [{"name": "Optical", "commands": ["Optical", "Optical"]}]},
                         "timing": {"interKeyDelay": 0},
                     },
                     "commands": [
                         {"name": name, "pronto": "0000 006D 0001 0000 0010 0100"}
-                        for name in ("VolumeDown", "VolumeUp", "PowerToggle", "Optical")
+                        for name in ("VolumeDown", "VolumeUp", "PowerToggle", "Optical", "Play")
                     ],
                 },
             }
@@ -346,4 +441,8 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(publish.await_count, 3)
             self.assertEqual(self.hass.states.get(player_id).attributes["source"], "Optical")
+            await self.hass.services.async_call(
+                "media_player", "media_play", {"entity_id": player_id}, blocking=True,
+            )
+            self.assertEqual(publish.await_count, 4)
             self.api.profile.assert_not_awaited()
