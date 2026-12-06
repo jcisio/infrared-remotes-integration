@@ -9,16 +9,20 @@ from homeassistant.components.media_player import (
     MediaPlayerState,
 )
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
-from homeassistant.core import HomeAssistant
+from homeassistant.const import STATE_OFF, STATE_ON
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_state_change_event
 
-from .const import APPLIANCE, CONF_PROFILE
+from .const import APPLIANCE, CONF_POWER_SENSOR, CONF_PROFILE
 from .entity import ApplianceEntity
 from .signals import ProfileCommand
 
 
 _AV_SWITCH = 30
+_POWER_FEEDBACK_TIMEOUT = 10
+_POWER_STATES = {STATE_ON: MediaPlayerState.ON, STATE_OFF: MediaPlayerState.OFF}
 _DEVICE_CLASSES = {
     **dict.fromkeys((1, 15, 37, 38, 48), MediaPlayerDeviceClass.TV),
     5: MediaPlayerDeviceClass.RECEIVER,
@@ -39,7 +43,7 @@ async def async_setup_entry(
         if type(device_type) is not int or device_type not in _DEVICE_CLASSES:
             continue
         player = ApplianceMediaPlayer(subentry, device_type)
-        if player.supported_features:
+        if player.supported_features or subentry.data.get(CONF_POWER_SENSOR):
             add_entities([player], config_subentry_id=subentry.subentry_id)
 
 
@@ -47,7 +51,6 @@ class ApplianceMediaPlayer(ApplianceEntity, MediaPlayerEntity):
     """Expose the supported controls without guessing discrete power or mute."""
 
     _attr_name = None
-    _attr_assumed_state = True
     _attr_state = None
 
     def __init__(self, subentry: ConfigSubentry, device_type: int) -> None:
@@ -84,15 +87,42 @@ class ApplianceMediaPlayer(ApplianceEntity, MediaPlayerEntity):
             self._attr_supported_features |= MediaPlayerEntityFeature.SELECT_SOURCE
 
         power = metadata.get("power") or {}
+        self._power_sensor = subentry.data.get(CONF_POWER_SENSOR)
+        self._attr_assumed_state = not self._power_sensor
         discrete_power = device_type != _AV_SWITCH and power.get("type") == "discrete"
         self._on = self._sequence(power.get("on")) if discrete_power else None
         self._off = self._sequence(power.get("off")) if discrete_power else None
-        if self._on:
+        self._toggle = (
+            self._sequence(power.get("toggle"))
+            if self._power_sensor and power.get("type") == "toggle" else None
+        )
+        self._toggle_lock = asyncio.Lock()
+        self._pending_power: tuple[MediaPlayerState, float] | None = None
+        if self._on or self._toggle:
             self._attr_supported_features |= MediaPlayerEntityFeature.TURN_ON
-        if self._off:
+        if self._off or self._toggle:
             self._attr_supported_features |= MediaPlayerEntityFeature.TURN_OFF
         delay_ms = (metadata.get("timing") or {}).get("interKeyDelay")
         self._delay = delay_ms / 1000 if isinstance(delay_ms, int) and 0 <= delay_ms <= 5000 else 0.4
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self._power_sensor:
+            self.async_on_remove(async_track_state_change_event(
+                self.hass, self._power_sensor, self._async_power_sensor_changed,
+            ))
+            self._attr_state = self._power_state(self.hass.states.get(self._power_sensor))
+
+    @staticmethod
+    def _power_state(state: State | None) -> MediaPlayerState | None:
+        return _POWER_STATES.get(state.state) if state else None
+
+    @callback
+    def _async_power_sensor_changed(self, event: Event[EventStateChangedData]) -> None:
+        self._attr_state = self._power_state(event.data["new_state"])
+        if self._pending_power and self._attr_state == self._pending_power[0]:
+            self._pending_power = None
+        self.async_write_ha_state()
 
     def _has_distinct_channel_commands(self) -> bool:
         if not {"ChannelUp", "ChannelDown"} <= self.commands.keys():
@@ -139,18 +169,40 @@ class ApplianceMediaPlayer(ApplianceEntity, MediaPlayerEntity):
         await self._send_sequence(("ChannelDown",))
 
     async def async_turn_on(self) -> None:
-        if self._on is None:
-            raise ServiceValidationError("This profile has no discrete power-on command")
-        await self._send_sequence(self._on)
-        self._attr_state = MediaPlayerState.ON
-        self.async_write_ha_state()
+        await self._async_set_power(MediaPlayerState.ON, self._on)
 
     async def async_turn_off(self) -> None:
-        if self._off is None:
-            raise ServiceValidationError("This profile has no discrete power-off command")
-        await self._send_sequence(self._off)
-        self._attr_state = MediaPlayerState.OFF
-        self.async_write_ha_state()
+        await self._async_set_power(MediaPlayerState.OFF, self._off)
+
+    async def _async_set_power(
+        self, target: MediaPlayerState, commands: tuple[str, ...] | None,
+    ) -> None:
+        if commands is not None:
+            await self._send_sequence(commands)
+            if not self._power_sensor:
+                self._attr_state = target
+                self.async_write_ha_state()
+            return
+
+        if self._toggle is None or self._power_sensor is None:
+            raise ServiceValidationError(f"This profile has no discrete power-{target} command")
+        if self._toggle_lock.locked():
+            return
+
+        async with self._toggle_lock:
+            current = self._power_state(self.hass.states.get(self._power_sensor))
+            if current is None or current == target:
+                return
+            loop = asyncio.get_running_loop()
+            if self._pending_power and loop.time() < self._pending_power[1]:
+                return
+
+            try:
+                await self._send_sequence(self._toggle)
+            finally:
+                # Part of the sequence may have been sent even if sending failed.
+                if self._power_state(self.hass.states.get(self._power_sensor)) != target:
+                    self._pending_power = (target, loop.time() + _POWER_FEEDBACK_TIMEOUT)
 
     async def async_select_source(self, source: str) -> None:
         if source not in self._sources:

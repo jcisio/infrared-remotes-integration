@@ -19,6 +19,10 @@ Open the integration in **Settings → Marketplace** using the link above, selec
 
 Every imported appliance gets a remote entity and command buttons. Supported media profiles also get a media player entity when a native control is available, such as volume steps, discrete power, direct source selection, or playback. The catalog type and verified profiles determine the default media player device class.
 
+For a supported media appliance, select an optional **Power feedback** binary sensor when adding the appliance or from its **Reconfigure** menu. The media player follows the sensor, including when you use the physical remote. For numeric power or light readings, use a Home Assistant [Threshold helper](https://www.home-assistant.io/integrations/threshold/) as the binary sensor.
+
+With feedback configured, a profile with a power-toggle command also gets **Turn on** and **Turn off** controls. The media player sends the toggle only when the sensor reports the opposite state. It ignores further power requests until the sensor confirms the change or 10 seconds have passed.
+
 ## Tests
 
 Run `python -m unittest discover -s tests` in a Home Assistant Core 2026.12 environment with the client version pinned in the integration manifest.

@@ -24,16 +24,21 @@ from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
 )
 
 from .const import (
-    APPLIANCE, BRIDGE, CONF_EMITTER, CONF_MQTT_TOPIC, CONF_PROFILE, CONF_RECEIVER,
+    APPLIANCE, BRIDGE, CONF_EMITTER, CONF_MQTT_TOPIC, CONF_POWER_SENSOR, CONF_PROFILE, CONF_RECEIVER,
     CONF_TOKEN, DOMAIN, MAX_CAPTURES,
 )
 from .signals import ProfileCommand, capture_frame, decode_match_key
+
+
+_POWER_SENSOR_SELECTOR = EntitySelector(EntitySelectorConfig(domain="binary_sensor"))
 
 
 def choices(values: dict[str, str]) -> SelectSelector:
@@ -147,7 +152,21 @@ class ApplianceFlow(ConfigSubentryFlow):
         fields = {vol.Required(CONF_EMITTER): choices(emitters)}
         if receivers:
             fields[vol.Optional(CONF_RECEIVER)] = choices(receivers)
+        fields[vol.Optional(CONF_POWER_SENSOR)] = _POWER_SENSOR_SELECTOR
         return self.async_show_form(step_id="user", data_schema=vol.Schema(fields))
+
+    async def async_step_reconfigure(self, user_input: dict | None = None) -> SubentryFlowResult:
+        subentry = self._get_reconfigure_subentry()
+        if user_input is not None:
+            data = dict(subentry.data)
+            data.pop(CONF_POWER_SENSOR, None)
+            data.update(user_input)
+            return self.async_update_and_abort(self._get_entry(), subentry, data=data)
+        schema = self.add_suggested_values_to_schema(
+            vol.Schema({vol.Optional(CONF_POWER_SENSOR): _POWER_SENSOR_SELECTOR}),
+            subentry.data,
+        )
+        return self.async_show_form(step_id="reconfigure", data_schema=schema)
 
     async def async_step_method(self, _input: dict | None = None) -> SubentryFlowResult:
         options = ["lookup"]

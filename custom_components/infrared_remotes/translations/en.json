@@ -17,14 +17,28 @@
     "appliance": {
       "entry_type": "Appliance",
       "initiate_flow": {
-        "user": "Add appliance"
+        "user": "Add appliance",
+        "reconfigure": "Configure power feedback"
       },
       "step": {
         "user": {
           "title": "Select infrared hardware",
           "data": {
             "emitter": "Infrared emitter",
-            "receiver": "Infrared receiver"
+            "receiver": "Infrared receiver",
+            "power_sensor": "Power feedback"
+          },
+          "data_description": {
+            "power_sensor": "Optional binary sensor that is on when the media appliance is on."
+          }
+        },
+        "reconfigure": {
+          "title": "Configure power feedback",
+          "data": {
+            "power_sensor": "Power feedback"
+          },
+          "data_description": {
+            "power_sensor": "Select a binary sensor that is on when the media appliance is on. Clear the selection to disable feedback."
           }
         },
         "method": {

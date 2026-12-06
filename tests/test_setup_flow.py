@@ -19,8 +19,10 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry, entity_registry, frame, restore_state
 from infrared_protocols.commands.samsung36 import Samsung36Command
 
-from custom_components.infrared_remotes import config_flow, signals
-from custom_components.infrared_remotes.const import APPLIANCE, BRIDGE, CONF_PROFILE, DOMAIN
+from custom_components.infrared_remotes import config_flow, media_player, signals
+from custom_components.infrared_remotes.const import (
+    APPLIANCE, BRIDGE, CONF_POWER_SENSOR, CONF_PROFILE, DOMAIN,
+)
 
 SIGNALS = json.loads((Path(__file__).parent / "fixtures/matching.json").read_text())
 CATALOG = {"schema_version": 2, "archive_revision": "fixture-revision"}
@@ -84,7 +86,7 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.hass.async_stop(force=True)
 
-    async def _add(self, receiver=False):
+    async def _add(self, receiver=False, power_sensor=None):
         result = await self.manager.async_init(
             (self.entry.entry_id, APPLIANCE), context={"source": "user"},
         )
@@ -92,6 +94,8 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         hardware = {"emitter": "infrared.fixture_tx"}
         if receiver:
             hardware["receiver"] = "infrared.fixture_rx"
+        if power_sensor:
+            hardware[CONF_POWER_SENSOR] = power_sensor
         return await self.manager.async_configure(self.flow_id, hardware)
 
     async def _choose(self, destination):
@@ -189,6 +193,129 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(attributes["supported_features"], features)
                 else:
                     self.assertIsNone(player_id)
+
+    async def test_toggle_only_player_uses_sensor_and_guards_power_commands(self):
+        sensor = "binary_sensor.fixture_power"
+        self.api.profile.return_value = {**PROFILE, "device": {
+            **PROFILE["device"],
+            "metadata": {"deviceType": 12, "power": {"type": "toggle", "toggle": ["PowerToggle"]}},
+            "commands": [{"name": "PowerToggle", "pronto": PROFILE["device"]["commands"][0]["pronto"]}],
+        }}
+        self.api.search.return_value = {"devices": [{**SPEAKER, "coverage": "playable"}], "next_offset": None}
+        self.hass.states.async_set("infrared.fixture_tx", "unknown")
+        self.hass.states.async_set(sensor, "off")
+        await self._add(power_sensor=sensor)
+        await self.manager.async_configure(self.flow_id, {"model": "Speaker"})
+        await self.manager.async_configure(self.flow_id, {"device": "1"})
+        await self._choose("save")
+        await self.hass.async_block_till_done()
+
+        (player_id,) = self.hass.states.async_entity_ids("media_player")
+        player = self.hass.states.get(player_id)
+        self.assertEqual(player.state, "off")
+        self.assertFalse(player.attributes.get("assumed_state", False))
+        self.assertEqual(
+            player.attributes["supported_features"],
+            MediaPlayerEntityFeature.TURN_ON | MediaPlayerEntityFeature.TURN_OFF,
+        )
+
+        async def power(action):
+            await self.hass.services.async_call("media_player", action, {"entity_id": player_id}, blocking=True)
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_send(*args, **kwargs):
+            started.set()
+            await release.wait()
+
+        with patch.object(infrared.helpers, "async_send_command", new_callable=AsyncMock) as send:
+            await power("turn_off")
+            send.assert_not_awaited()
+            send.side_effect = slow_send
+            first = asyncio.create_task(power("turn_on"))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=1)
+                await asyncio.wait_for(power("turn_on"), timeout=1)
+            finally:
+                release.set()
+                await first
+            await power("turn_on")
+            send.assert_awaited_once()
+            self.assertEqual(self.hass.states.get(player_id).state, "off")
+
+            self.hass.states.async_set(sensor, "on")
+            await self.hass.async_block_till_done()
+            self.assertEqual(self.hass.states.get(player_id).state, "on")
+            await power("turn_off")
+            self.assertEqual(send.await_count, 2)
+
+            self.hass.states.async_set(sensor, "off")
+            await self.hass.async_block_till_done()
+            self.hass.states.async_remove(sensor)
+            await self.hass.async_block_till_done()
+            self.assertEqual(self.hass.states.get(player_id).state, "unknown")
+            await power("turn_on")
+            await power("turn_off")
+            self.assertEqual(send.await_count, 2)
+
+            self.hass.states.async_set(sensor, "off")
+            await self.hass.async_block_till_done()
+            with patch.object(media_player, "_POWER_FEEDBACK_TIMEOUT", 0):
+                await power("turn_on")
+            await power("turn_on")
+            self.assertEqual(send.await_count, 4)
+
+    async def test_reconfigure_power_feedback_preserves_profile_and_discrete_controls(self):
+        sensor = "binary_sensor.fixture_power"
+        self.api.profile.return_value = {**PROFILE, "device": {
+            **PROFILE["device"],
+            "metadata": {"deviceType": 1, "power": {"type": "discrete", "on": ["PowerOn"]}},
+            "commands": [{"name": "PowerOn", "pronto": PROFILE["device"]["commands"][0]["pronto"]}],
+        }}
+        self.api.search.return_value = {"devices": [{**SPEAKER, "coverage": "playable"}], "next_offset": None}
+        self.hass.states.async_set("infrared.fixture_tx", "unknown")
+        self.hass.states.async_set(sensor, "off")
+        await self._add()
+        await self.manager.async_configure(self.flow_id, {"model": "Speaker"})
+        await self.manager.async_configure(self.flow_id, {"device": "1"})
+        await self._choose("save")
+        await self.hass.async_block_till_done()
+        (subentry,) = self.entry.get_subentries_of_type(APPLIANCE)
+        original_data = dict(subentry.data)
+        (player_id,) = self.hass.states.async_entity_ids("media_player")
+
+        self.assertTrue(self.entry.supported_subentry_types[APPLIANCE]["supports_reconfigure"])
+
+        async def reconfigure(data):
+            form = await self.manager.async_init(
+                (self.entry.entry_id, APPLIANCE),
+                context={"source": "reconfigure", "subentry_id": subentry.subentry_id},
+            )
+            result = await self.manager.async_configure(form["flow_id"], data)
+            self.assertEqual(result["reason"], "reconfigure_successful")
+            await self.hass.async_block_till_done()
+
+        await reconfigure({CONF_POWER_SENSOR: sensor})
+        self.assertEqual(subentry.data, {**original_data, CONF_POWER_SENSOR: sensor})
+        self.assertEqual(self.hass.states.get(player_id).state, "off")
+        with patch.object(infrared.helpers, "async_send_command", new_callable=AsyncMock) as send:
+            await self.hass.services.async_call("media_player", "turn_on", {"entity_id": player_id}, blocking=True)
+            send.assert_awaited_once()
+        self.assertEqual(self.hass.states.get(player_id).state, "off")
+        self.hass.states.async_set(sensor, "on")
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.hass.states.get(player_id).state, "on")
+
+        await reconfigure({})
+        self.assertEqual(subentry.data, original_data)
+        self.assertEqual(self.hass.states.get(player_id).state, "unknown")
+        with patch.object(infrared.helpers, "async_send_command", new_callable=AsyncMock) as send:
+            await self.hass.services.async_call("media_player", "turn_on", {"entity_id": player_id}, blocking=True)
+            send.assert_awaited_once()
+        self.hass.states.async_set(sensor, "off")
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.hass.states.get(player_id).state, "on")
 
     async def test_tv_channel_actions_and_mute_toggle(self):
         waveforms = {
