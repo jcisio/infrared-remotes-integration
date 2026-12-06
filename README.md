@@ -1,6 +1,6 @@
 # Infrared Remotes for Home Assistant
 
-Control TVs, soundbars, and other infrared appliances from Home Assistant. Find your model in the [public catalog](https://ir.jcisio.com) or identify it by pressing a button on its original remote.
+Control TVs, soundbars, and other infrared appliances from Home Assistant. During setup, Infrared Remotes uses the [public catalog](https://ir.jcisio.com) only to identify your appliance and import its remote profile. **After a profile is imported, Home Assistant never contacts the catalog again to control that appliance.** It stores the profile locally and sends commands through your infrared emitter.
 
 ## Setup
 
@@ -17,7 +17,7 @@ Open the integration in **Settings → Marketplace** using the link above, selec
 3. Choose **Add appliance** and select your emitter. Use **Search the catalog** to look up a brand, model, or device type, or select a receiver and choose **Match from remote press**. Listening starts immediately. Press a button once and follow any prompts.
 4. Review the match, optionally test a command, and select **Add appliance** to save.
 
-Saved appliances can send commands without the catalog. Profiles with volume controls also get a media player entity.
+Profiles with volume controls also get a media player entity.
 
 ## Tests
 
