@@ -2,6 +2,8 @@
 
 import asyncio
 
+from infrared_protocols.commands.samsung36 import Samsung36Command
+
 from homeassistant.components.infrared import (
     InfraredCommand,
     InfraredReceivedSignal,
@@ -35,6 +37,13 @@ async def capture_frame(hass: HomeAssistant, receiver: str, timeout: float = 25)
             return await result
     finally:
         unsubscribe()
+
+
+def decode_match_key(timings: list[int]) -> dict[str, int | str] | None:
+    """Return a decoded catalog key for a supported capture."""
+    if len(timings) == 77 and (decoded := Samsung36Command.from_raw_timings(timings)):
+        return {"protocol": "samsung36", "address": decoded.address, "code": decoded.command}
+    return None
 
 
 class ProfileCommand(InfraredCommand):

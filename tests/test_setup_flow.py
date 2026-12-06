@@ -17,6 +17,7 @@ from homeassistant.config_entries import ConfigEntries, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry, entity_registry, frame, restore_state
+from infrared_protocols.commands.samsung36 import Samsung36Command
 
 from custom_components.infrared_remotes import config_flow, signals
 from custom_components.infrared_remotes.const import APPLIANCE, BRIDGE, CONF_PROFILE, DOMAIN
@@ -182,6 +183,24 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIn("choose_profile", result["menu_options"])
         self.api.match.assert_awaited_with([SIGNALS["initial"], SIGNALS["followup"]])
         self.send.assert_not_awaited()
+
+    async def test_match_sends_decoded_key_with_noisy_capture(self):
+        self.api.match.return_value = {
+            "catalog": CATALOG, "status": "ambiguous", "next_command": "Mute",
+            "candidates": [{"models": [SPEAKER]}, {"models": [RECEIVER]}],
+        }
+        await self._add(receiver=True)
+        await self._choose("capture")
+        raw = Samsung36Command(address=0x0CF0, command=0x01EE1).get_raw_timings()[:-1]
+        noisy = [
+            (abs(timing) + (index % 5 - 2) * 30) * (1 if index % 2 == 0 else -1)
+            for index, timing in enumerate(raw)
+        ]
+        await self._capture({"timings": noisy})
+        self.api.match.assert_awaited_once_with([{
+            "timings": noisy,
+            "decoded": {"protocol": "samsung36", "address": 0x0CF0, "code": 0x01EE1},
+        }])
 
     async def test_match_can_finish_on_fourth_capture(self):
         ambiguous = {

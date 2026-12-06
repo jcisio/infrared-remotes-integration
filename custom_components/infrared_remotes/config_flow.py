@@ -36,7 +36,7 @@ from .const import (
     APPLIANCE, BRIDGE, CONF_EMITTER, CONF_MQTT_TOPIC, CONF_PROFILE, CONF_RECEIVER,
     CONF_TOKEN, DOMAIN, MAX_CAPTURES,
 )
-from .signals import ProfileCommand, capture_frame
+from .signals import ProfileCommand, capture_frame, decode_match_key
 
 
 def choices(values: dict[str, str]) -> SelectSelector:
@@ -271,6 +271,8 @@ class ApplianceFlow(ConfigSubentryFlow):
             return
 
         capture: dict[str, Any] = {"timings": frame}
+        if decoded := decode_match_key(frame):
+            capture["decoded"] = decoded
         if self._capture_command is not None:
             capture["command"] = self._capture_command
         pending = [*self._captures, capture]
