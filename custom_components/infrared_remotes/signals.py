@@ -1,4 +1,4 @@
-"""Capture from the selected native receiver and replay catalog commands."""
+"""Capture and replay commands using native infrared hardware."""
 
 import asyncio
 
@@ -12,7 +12,12 @@ from homeassistant.components.infrared import (
 from homeassistant.core import HomeAssistant, callback
 
 
-async def capture_frame(hass: HomeAssistant, receiver: str, timeout: float = 25) -> list[int]:
+_PRONTO_CLOCK_US = 0.241246
+
+
+async def capture_frame(
+    hass: HomeAssistant, receiver: str, timeout: float = 25,
+) -> InfraredReceivedSignal:
     """Collect one usable frame; remove the receiver callback on every exit."""
     result = asyncio.get_running_loop().create_future()
 
@@ -28,7 +33,7 @@ async def capture_frame(hass: HomeAssistant, receiver: str, timeout: float = 25)
             for i, timing in enumerate(timings)
         ):
             return False
-        result.set_result(timings)
+        result.set_result(InfraredReceivedSignal(timings=timings, modulation=signal.modulation))
         return True
 
     unsubscribe = async_subscribe_receiver(hass, receiver, receive)
@@ -37,6 +42,18 @@ async def capture_frame(hass: HomeAssistant, receiver: str, timeout: float = 25)
             return await result
     finally:
         unsubscribe()
+
+
+def learned_pronto(signal: InfraredReceivedSignal) -> str:
+    """Encode a single press, using 38 kHz when the receiver has no carrier reading."""
+    carrier = round(1_000_000 / ((signal.modulation or 38_000) * _PRONTO_CLOCK_US))
+    if not 1 <= carrier <= 0xFFFF:
+        raise ValueError("Invalid carrier frequency")
+    period = carrier * _PRONTO_CLOCK_US
+    max_word = min(0xFFFF, int(65535 / period))
+    words = [min(max_word, max(1, round(abs(timing) / period))) for timing in signal.timings]
+    words.append(1)  # Pronto needs a final space, which ProfileCommand omits.
+    return " ".join(f"{word:04X}" for word in (0, carrier, len(words) // 2, 0, *words))
 
 
 def decode_match_key(timings: list[int]) -> dict[str, int | str] | None:
@@ -54,7 +71,7 @@ class ProfileCommand(InfraredCommand):
         kind, carrier, intro, repeat = words[:4]
         if kind != 0 or not carrier or len(words) != 4 + 2 * (intro + repeat) or not (intro or repeat):
             raise ValueError("Invalid Pronto signal")
-        period = carrier * 0.241246
+        period = carrier * _PRONTO_CLOCK_US
         timings = words[4:4 + 2 * (intro or repeat) - 1]
         if any(not 0 < int(timing * period + 0.5) <= 65535 for timing in timings):
             raise ValueError("Invalid pulse duration")

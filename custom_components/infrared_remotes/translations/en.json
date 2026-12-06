@@ -18,7 +18,7 @@
       "entry_type": "Appliance",
       "initiate_flow": {
         "user": "Add appliance",
-        "reconfigure": "Configure power feedback"
+        "reconfigure": "Reconfigure appliance"
       },
       "step": {
         "user": {
@@ -45,7 +45,39 @@
           "title": "Find the appliance",
           "menu_options": {
             "capture": "Match from remote press",
-            "lookup": "Search the catalog"
+            "lookup": "Search the catalog",
+            "learn_device": "Learn from my remote"
+          }
+        },
+        "learn_device": {
+          "title": "Learn from my remote",
+          "description": "Choose an appliance type to get suggested buttons.",
+          "data": {
+            "name": "Appliance name",
+            "device_type": "Appliance type"
+          }
+        },
+        "learn_receiver": {
+          "title": "Select infrared receiver",
+          "data": {
+            "receiver": "Infrared receiver"
+          }
+        },
+        "learn_commands": {
+          "title": "Learn buttons for {model}",
+          "description": "{count} buttons learned. You can learn just the buttons you need. {notice}",
+          "menu_options": {
+            "learn_button": "Learn or replace a button",
+            "test_command": "Test a button",
+            "save": "Save appliance"
+          }
+        },
+        "learn_button": {
+          "title": "Choose the button to learn",
+          "description": "Select a suggested button or enter a custom name. Buttons marked ↻ already have a signal. Selecting one replaces it after a successful capture and save. For air conditioning, set the remote to the desired mode and temperature before learning the command.",
+          "data": {
+            "button": "Suggested or learned button",
+            "custom_button": "Custom button name"
           }
         },
         "lookup": {
@@ -59,10 +91,12 @@
         },
         "lookup_results": {
           "title": "Search results",
+          "description": "{result}",
           "menu_options": {
             "choose_profile": "Select a model",
             "lookup_more": "Next page",
-            "lookup": "Search again"
+            "lookup": "Search again",
+            "learn_device": "Learn from my remote"
           }
         },
         "capture_result": {
@@ -73,7 +107,8 @@
             "capture_any": "Capture a different button",
             "choose_profile": "Select a model",
             "restart_capture": "Start a new capture",
-            "lookup": "Search the catalog"
+            "lookup": "Search the catalog",
+            "learn_device": "Learn from my remote"
           }
         },
         "choose_profile": {
@@ -108,10 +143,14 @@
         "filter_too_long": "Shorten this search filter to 160 UTF-8 bytes or fewer.",
         "no_profiles": "No usable profiles matched.",
         "catalog_changed": "The catalog changed during setup. Search again.",
-        "send_failed": "Could not send this command through the selected emitter."
+        "send_failed": "Could not send this command through the selected emitter.",
+        "name_required": "Enter a name for the appliance.",
+        "choose_one_button": "Select a button or enter a custom name.",
+        "button_already_learned": "Select the existing button to replace it."
       },
       "abort": {
-        "no_emitters": "Set up an infrared emitter before adding an appliance."
+        "no_emitters": "Set up an infrared emitter before adding an appliance.",
+        "no_receivers": "Set up an infrared receiver before learning buttons."
       }
     },
     "tasmota_bridge": {

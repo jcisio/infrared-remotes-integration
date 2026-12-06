@@ -1,4 +1,4 @@
-"""Set up a catalog and add appliances with lookup or native IR capture."""
+"""Add appliances from the catalog or learn commands from a physical remote."""
 
 import asyncio
 import re
@@ -35,10 +35,27 @@ from .const import (
     APPLIANCE, BRIDGE, CONF_EMITTER, CONF_MQTT_TOPIC, CONF_POWER_SENSOR, CONF_PROFILE, CONF_RECEIVER,
     CONF_TOKEN, DOMAIN, MAX_CAPTURES,
 )
-from .signals import ProfileCommand, capture_frame, decode_match_key
+from .signals import ProfileCommand, capture_frame, decode_match_key, learned_pronto
 
 
 _POWER_SENSOR_SELECTOR = EntitySelector(EntitySelectorConfig(domain="binary_sensor"))
+_LEARNED_TYPE = "learned_type"
+_VOLUME_BUTTONS = ("Volume up", "Volume down", "Mute")
+_PLAYBACK_BUTTONS = ("Play", "Pause", "Stop", "Previous", "Next")
+_NAVIGATION_BUTTONS = ("Home", "Up", "Down", "Left", "Right", "OK", "Back")
+_BUTTONS_BY_TYPE = {
+    "TV": ("Power", "Input", *_VOLUME_BUTTONS, "Channel up", "Channel down", *_NAVIGATION_BUTTONS),
+    "Set-top box": ("Power", "Channel up", "Channel down", "Guide", *_NAVIGATION_BUTTONS),
+    "Soundbar / speaker": ("Power", "Input", *_VOLUME_BUTTONS),
+    "AV receiver": ("Power", "Input", *_VOLUME_BUTTONS),
+    "Media player": ("Power", *_PLAYBACK_BUTTONS, *_NAVIGATION_BUTTONS),
+    "Projector": ("Power on", "Power off", "Power", "Input", *_NAVIGATION_BUTTONS),
+    "Light": ("Power on", "Power off", "Power", "Brighter", "Dimmer", "Color", "Mode"),
+    "Climate / air conditioner": ("Power off", "Cool 24°C", "Heat 21°C", "Fan only", "Dry", "Swing"),
+    "Fan": ("Power", "Speed up", "Speed down", "Oscillate", "Timer"),
+    "Blinds / curtains": ("Open", "Stop", "Close"),
+    "Other": ("Power",),
+}
 
 
 def choices(values: dict[str, str]) -> SelectSelector:
@@ -123,6 +140,9 @@ class ApplianceFlow(ConfigSubentryFlow):
         self._offset = 0
         self._profile: dict = {}
         self._expected_catalog: dict | None = None
+        self._learned: dict[str, str] = {}
+        self._learn_name = ""
+        self._learn_notice = ""
 
     def _client(self) -> CatalogClient:
         data = self._get_entry().data
@@ -157,6 +177,10 @@ class ApplianceFlow(ConfigSubentryFlow):
 
     async def async_step_reconfigure(self, user_input: dict | None = None) -> SubentryFlowResult:
         subentry = self._get_reconfigure_subentry()
+        if _LEARNED_TYPE in subentry.data[CONF_PROFILE]:
+            self._hardware = dict(subentry.data)
+            self._profile = self._hardware.pop(CONF_PROFILE)
+            return await self.async_step_learn_receiver()
         if user_input is not None:
             data = dict(subentry.data)
             data.pop(CONF_POWER_SENSOR, None)
@@ -172,7 +196,119 @@ class ApplianceFlow(ConfigSubentryFlow):
         options = ["lookup"]
         if self._hardware.get(CONF_RECEIVER):
             options.insert(0, "capture")
+            options.append("learn_device")
         return self.async_show_menu(step_id="method", menu_options=options)
+
+    async def async_step_learn_device(self, user_input: dict | None = None) -> SubentryFlowResult:
+        errors = {}
+        if user_input is not None:
+            name = user_input["name"].strip()
+            if name:
+                self._profile = {
+                    _LEARNED_TYPE: user_input["device_type"],
+                    "device": {"brand": None, "model": name, "commands": []},
+                }
+                return await self.async_step_learn_commands()
+            errors["name"] = "name_required"
+        return self.async_show_form(
+            step_id="learn_device", errors=errors,
+            data_schema=vol.Schema({
+                vol.Required("name"): str,
+                vol.Required("device_type", default="Other"):
+                    choices({name: name for name in _BUTTONS_BY_TYPE}),
+            }),
+        )
+
+    async def async_step_learn_receiver(self, user_input: dict | None = None) -> SubentryFlowResult:
+        receivers = self._hardware_choices(async_get_receivers(self.hass))
+        if not receivers:
+            return self.async_abort(reason="no_receivers")
+        if user_input is not None:
+            self._hardware.update(user_input)
+            return await self.async_step_learn_commands()
+        return self.async_show_form(
+            step_id="learn_receiver",
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema({vol.Required(CONF_RECEIVER): choices(receivers)}),
+                {CONF_RECEIVER: self._hardware[CONF_RECEIVER]}
+                if self._hardware.get(CONF_RECEIVER) in receivers else {},
+            ),
+        )
+
+    def _commands(self) -> dict[str, str]:
+        return {
+            command["name"]: command["pronto"] for command in self._profile["device"]["commands"]
+        } | self._learned
+
+    async def async_step_learn_commands(self, _input: dict | None = None) -> SubentryFlowResult:
+        commands = self._commands()
+        options = ["learn_button"]
+        if commands:
+            options.append("test_command")
+        if self._learned:
+            options.append("save")
+        return self.async_show_menu(
+            step_id="learn_commands", menu_options=options,
+            description_placeholders={
+                "model": self._title(), "count": str(len(commands)),
+                "notice": self._learn_notice,
+            },
+        )
+
+    async def async_step_learn_button(self, user_input: dict | None = None) -> SubentryFlowResult:
+        commands = self._commands()
+        suggested = _BUTTONS_BY_TYPE[self._profile[_LEARNED_TYPE]]
+        errors = {}
+        if user_input is not None:
+            selected = user_input.get("button")
+            name = user_input.get("custom_button", "").strip()
+            if bool(selected) == bool(name):
+                errors["base"] = "choose_one_button"
+            elif name and any(name.casefold() == existing.casefold() for existing in commands):
+                errors["custom_button"] = "button_already_learned"
+            else:
+                self._learn_name = selected or next(
+                    (button for button in suggested if button.casefold() == name.casefold()), name,
+                )
+                return await self.async_step_learn_listen()
+        buttons = dict.fromkeys((*suggested, *commands))
+        return self.async_show_form(
+            step_id="learn_button", errors=errors,
+            data_schema=vol.Schema({
+                vol.Optional("button"): choices({
+                    name: f"{name} ↻" if name in commands else name for name in buttons
+                }),
+                vol.Optional("custom_button"): str,
+            }),
+        )
+
+    async def async_step_learn_listen(self, _input: dict | None = None) -> SubentryFlowResult:
+        if self._capture_task is None:
+            self._capture_task = self.hass.async_create_task(
+                self._learn_press(), "Infrared remotes learn button",
+            )
+        if not self._capture_task.done():
+            return self.async_show_progress(
+                step_id="learn_listen", progress_action="listening_for_command",
+                description_placeholders={"command": self._learn_name},
+                progress_task=self._capture_task,
+            )
+        self._capture_task.result()
+        self._capture_task = None
+        return self.async_show_progress_done(next_step_id="learn_commands")
+
+    async def _learn_press(self) -> None:
+        try:
+            signal = await capture_frame(self.hass, self._hardware[CONF_RECEIVER])
+            self._learned[self._learn_name] = learned_pronto(signal)
+        except asyncio.TimeoutError:
+            self._learn_notice = self._result_message("capture_timed_out")
+        except HomeAssistantError:
+            self._learn_notice = self._result_message("receiver_unavailable")
+        except ValueError:
+            self._learn_notice = "The captured signal could not be saved. Try another press."
+        else:
+            self._learn_notice = f"Captured {self._learn_name}."
 
     async def async_step_lookup(self, user_input: dict | None = None) -> SubentryFlowResult:
         self._expected_catalog = None
@@ -227,6 +363,8 @@ class ApplianceFlow(ConfigSubentryFlow):
         if self._next_offset is None:
             if self._results:
                 return await self.async_step_choose_profile()
+            if self._hardware.get(CONF_RECEIVER):
+                return await self.async_step_lookup_results()
             return await self._lookup_form({"base": "no_profiles"})
         return await self.async_step_lookup_results()
 
@@ -236,7 +374,12 @@ class ApplianceFlow(ConfigSubentryFlow):
             options.insert(0, "choose_profile")
         if self._next_offset is not None:
             options.insert(int(bool(self._results)), "lookup_more")
-        return self.async_show_menu(step_id="lookup_results", menu_options=options)
+        if self._hardware.get(CONF_RECEIVER):
+            options.append("learn_device")
+        return self.async_show_menu(
+            step_id="lookup_results", menu_options=options,
+            description_placeholders={"result": "" if self._results else "No usable profiles on this page."},
+        )
 
     async def async_step_lookup_more(self, _input: dict | None = None) -> SubentryFlowResult:
         if self._next_offset is None:
@@ -278,7 +421,7 @@ class ApplianceFlow(ConfigSubentryFlow):
     async def _capture_and_match(self) -> None:
         self._capture_error = None
         try:
-            frame = await capture_frame(self.hass, self._hardware[CONF_RECEIVER])
+            frame = (await capture_frame(self.hass, self._hardware[CONF_RECEIVER])).timings
         except asyncio.TimeoutError:
             self._capture_error = "capture_timed_out"
             return
@@ -322,7 +465,7 @@ class ApplianceFlow(ConfigSubentryFlow):
                 message = f"{message} Suggested next button: {command}."
         if self._results:
             options.append("choose_profile")
-        options.extend(("restart_capture", "lookup"))
+        options.extend(("restart_capture", "lookup", "learn_device"))
         return self.async_show_menu(
             step_id="capture_result", menu_options=options,
             description_placeholders={"result": message},
@@ -333,7 +476,7 @@ class ApplianceFlow(ConfigSubentryFlow):
         return {
             "matched": "The signal matches a command set. Select the model to continue.",
             "ambiguous": "Several command sets match. Try another button or select a model.",
-            "no_match": "No profile matched. Restart the capture or look up the model.",
+            "no_match": "No profile matched. Try another capture, search the catalog, or learn your own buttons.",
             "followup_no_match": "That button did not narrow the match. Try again or capture a different button.",
             "insufficient_evidence": "Try a different button to narrow the results.",
             "capture_timed_out": "No usable signal was received before the timeout.",
@@ -375,15 +518,21 @@ class ApplianceFlow(ConfigSubentryFlow):
         )
 
     async def async_step_test_command(self, user_input: dict | None = None) -> SubentryFlowResult:
-        commands = {command["name"]: command["pronto"] for command in self._profile["device"]["commands"]}
+        commands = self._commands()
         error = None
         if user_input is not None:
             try:
                 command = ProfileCommand(commands[user_input["command"]])
                 await async_send_command(self.hass, self._hardware[CONF_EMITTER], command)
             except (HomeAssistantError, ValueError):
+                if _LEARNED_TYPE in self._profile:
+                    self._learn_notice = "Could not send this command through the selected emitter."
+                    return await self.async_step_learn_commands()
                 error = "send_failed"
             else:
+                if _LEARNED_TYPE in self._profile:
+                    self._learn_notice = f"Sent {user_input['command']}."
+                    return await self.async_step_learn_commands()
                 return await self.async_step_prepare_save()
         return self.async_show_form(
             step_id="test_command",
@@ -393,9 +542,31 @@ class ApplianceFlow(ConfigSubentryFlow):
 
     def _title(self) -> str:
         device = self._profile["device"]
+        if _LEARNED_TYPE in self._profile:
+            return device["model"]
         return f'{device["brand"]} {device["model"]}'
 
     async def async_step_save(self, _input: dict | None = None) -> SubentryFlowResult:
+        if _LEARNED_TYPE in self._profile:
+            subentry = self._get_reconfigure_subentry() if self.source == "reconfigure" else None
+            if subentry is not None:
+                self._profile = subentry.data[CONF_PROFILE]
+            profile = {
+                **self._profile,
+                "device": {
+                    **self._profile["device"],
+                    "commands": [
+                        {"name": name, "pronto": pronto}
+                        for name, pronto in self._commands().items()
+                    ],
+                },
+            }
+            if subentry is not None:
+                return self.async_update_and_abort(
+                    self._get_entry(), subentry,
+                    data_updates={CONF_PROFILE: profile, CONF_RECEIVER: self._hardware[CONF_RECEIVER]},
+                )
+            self._profile = profile
         return self.async_create_entry(
             title=self._title(), data={**self._hardware, CONF_PROFILE: self._profile},
         )

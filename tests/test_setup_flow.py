@@ -453,6 +453,91 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("capture", result["menu_options"])
         self.api.match.assert_awaited_with([SIGNALS["initial"]] * 4)
 
+    async def _learn(self, button, timings, modulation=None):
+        await self._choose("learn_button")
+        progress = await self.manager.async_configure(self.flow_id, button)
+        self.assertEqual(progress["type"], FlowResultType.SHOW_PROGRESS)
+        await asyncio.sleep(0)
+        self.assertTrue(self._callbacks[0](
+            signals.InfraredReceivedSignal(timings=timings, modulation=modulation),
+        ))
+        await asyncio.sleep(0)
+        result = await self.manager.async_configure(self.flow_id)
+        self.assertEqual(result["step_id"], "learn_commands")
+        self.assertEqual(self._callbacks, [])
+
+    async def test_learn_test_save_and_reconfigure_local_commands(self):
+        self.client.reset_mock()
+        setup = await self._add(receiver=True)
+        self.assertIn("learn_device", setup["menu_options"])
+        await self._choose("learn_device")
+        menu = await self.manager.async_configure(self.flow_id, {
+            "name": "Office TV", "device_type": "TV",
+        })
+        self.assertNotIn("save", menu["menu_options"])
+        first = SIGNALS["initial"]["timings"]
+        second = SIGNALS["followup"]["timings"]
+        await self._learn({"button": "Volume up"}, first, modulation=40_000)
+        await self._choose("test_command")
+        menu = await self.manager.async_configure(self.flow_id, {"command": "Volume up"})
+        self.assertEqual(menu["step_id"], "learn_commands")
+        emitter, command = self.send.await_args.args[1:]
+        self.assertEqual(emitter, "infrared.fixture_tx")
+        self.assertAlmostEqual(command.modulation, 40_000, delta=200)
+        for expected, actual in zip(first, command.get_raw_timings(), strict=True):
+            self.assertAlmostEqual(expected, actual, delta=14)
+        self.assertFalse(self.entry.get_subentries_of_type(APPLIANCE))
+
+        await self._choose("save")
+        await self.hass.async_block_till_done()
+        (subentry,) = self.entry.get_subentries_of_type(APPLIANCE)
+        (remote_id,) = self.hass.states.async_entity_ids("remote")
+        (button_id,) = self.hass.states.async_entity_ids("button")
+        saved = subentry.data[CONF_PROFILE]
+
+        form = await self.manager.async_init(
+            (self.entry.entry_id, APPLIANCE),
+            context={"source": "reconfigure", "subentry_id": subentry.subentry_id},
+        )
+        self.flow_id = form["flow_id"]
+        self.assertEqual(form["step_id"], "learn_receiver")
+        await self.manager.async_configure(self.flow_id, {"receiver": "infrared.fixture_rx"})
+        await self._learn({"custom_button": "HDMI 1"}, first)
+        await self._learn({"button": "Volume up"}, second)
+        self.assertEqual(subentry.data[CONF_PROFILE], saved)
+        self.assertEqual((await self._choose("save"))["reason"], "reconfigure_successful")
+        await self.hass.async_block_till_done()
+
+        self.assertEqual(self.hass.states.async_entity_ids("remote"), [remote_id])
+        self.assertIn(button_id, self.hass.states.async_entity_ids("button"))
+        self.assertEqual(len(self.hass.states.async_entity_ids("button")), 2)
+        self.hass.states.async_set("infrared.fixture_tx", "unknown")
+        with patch.object(infrared.helpers, "async_send_command", new_callable=AsyncMock) as send:
+            await self.hass.services.async_call(
+                "remote", "send_command", {"entity_id": remote_id, "command": "Volume up"},
+                blocking=True,
+            )
+        replay = send.await_args.args[2]
+        self.assertAlmostEqual(replay.modulation, 38_000, delta=200)
+        for expected, actual in zip(second, replay.get_raw_timings(), strict=True):
+            self.assertAlmostEqual(expected, actual, delta=14)
+        self.client.assert_not_called()
+
+    async def test_learn_from_no_match_and_keep_commands_after_timeout(self):
+        self.api.match.return_value = {"catalog": CATALOG, "status": "no_match", "candidates": []}
+        await self._add(receiver=True)
+        self.assertIn("learn_device", (await self._capture(SIGNALS["unknown"]))["menu_options"])
+        await self._choose("learn_device")
+        await self.manager.async_configure(self.flow_id, {"name": "Lamp", "device_type": "Light"})
+        await self._learn({"button": "Brighter"}, SIGNALS["initial"]["timings"])
+        await self._choose("learn_button")
+        with patch.object(config_flow, "capture_frame", side_effect=TimeoutError):
+            await self.manager.async_configure(self.flow_id, {"button": "Dimmer"})
+            await asyncio.sleep(0)
+            menu = await self.manager.async_configure(self.flow_id)
+        self.assertEqual(menu["description_placeholders"]["count"], "1")
+        self.assertIn("save", menu["menu_options"])
+
     async def test_aborting_capture_removes_native_listener(self):
         await self._add(receiver=True)
         await self._choose("capture")
