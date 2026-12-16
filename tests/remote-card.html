@@ -37,6 +37,7 @@ const bar = mount("remote.bar", "Samsung HW-H7500", "soundbar", samsung);
 const tv = mount("remote.tv", "Living room TV", "tv",
   ["Power", "Input", "Volume up", "Volume down", "Mute", "Channel up", "Channel down",
    "Guide", "Up", "Left", "OK", "Right", "Down", "Back", "Home", "Menu", "1", "2", "3", "0"]);
+(async () => {
 try {
   check(bar.querySelectorAll("details button").length === 5, "Samsung extra inputs");
   bar.querySelector("details").open = true;
@@ -77,15 +78,98 @@ try {
   editor.setConfig(Card.getStubConfig(hass));
   let config;
   editor.addEventListener("config-changed", event => config = event.detail.config);
-  const [entity, template] = editor.querySelectorAll("select");
+  const entity = editor.querySelector("select");
   entity.value = "remote.tv";
   entity.dispatchEvent(new Event("change"));
+  const template = editor.querySelectorAll("select")[1];
   template.value = "generic";
   template.dispatchEvent(new Event("change"));
   check(config.entity === "remote.tv" && config.template === "generic", "Editor changes");
+  const profiles = {
+    receiver: ["PowerOn", "InputHDMI1", "Mute", "Zone2PowerToggle", "Surround"],
+    projector: ["Power off", "ZoomIn", "FocusDown", "LensShift", "Keystone"],
+    media_player: ["Power", "Stop", "Previous", "Play", "Next", "Home"],
+    set_top_box: ["Guide", "Channel up", "0", "Info", "Exit"],
+    apple_tv: ["DirectionUp", "DirectionDown", "DirectionLeft", "DirectionRight", "Select", "Menu", "Play", "Pause"],
+    light: ["Power", "Brighter", "Dimmer", "Color", "Red", "Mode"],
+    climate: ["Power off", "TemperatureUp", "Dry", "Fan only", "Swing"],
+    fan: ["Power", "Speed up", "Speed down", "Timer", "Oscillate"],
+    blinds: ["Open", "Stop", "Close"],
+  };
+  for (const [layout, commands] of Object.entries(profiles)) {
+    const extras = layout === "climate" ? ["Cool 24°C", "Heat 21°C"] : [];
+    const root = mount("remote." + layout, layout, layout, [...commands, ...extras, "Other key"]);
+    check(root.querySelectorAll(".row button").length === commands.length, layout + " missing a key");
+    check(root.querySelector("details button")?.title === "Other key", layout + " extras");
+    check(root.querySelectorAll("button").length === commands.length + extras.length + 1, layout + " commands");
+    check(root.host.scrollWidth <= root.host.clientWidth, layout + " overflow");
+    root.host.remove();
+  }
+  const choose = (index, value) => {
+    const select = editor.querySelectorAll("select")[index];
+    select.value = value;
+    select.dispatchEvent(new Event("change"));
+  };
+  choose(1, "custom");
+  choose(2, "Menu");
+  choose(3, "Home");
+  choose(5, "Input");
+  check(JSON.stringify(config.rows) === '[["Menu","Home"],["Input"]]', "Visual row editor");
+  choose(2, "Input");
+  check(JSON.stringify(config.rows) === '[["Input","Home"],["Menu"]]', "Swap keys across rows");
+  choose(2, "");
+  check(JSON.stringify(config.rows) === '[["Home"],["Menu"]]', "Remove a key");
+  tv.host.setConfig(config);
+  check(tv.querySelector(".row button").title === "Home" && tv.querySelector("details [title=Input]"), "Custom order");
+  const custom = mount("remote.custom", "Custom", "generic", ["A|B", "A", "B", "Volume up"]);
+  custom.host.setConfig({entity: "remote.custom", template: "custom", rows: [["A|B", "Missing"], ["Volume up"]]});
+  custom.querySelector(".row button").click();
+  check(calls.at(-1)[2].command === "A|B" && custom.querySelectorAll("button").length === 4, "Exact custom names");
+
+  tv.host.setConfig({entity: "remote.tv"});
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const vol = custom.querySelector('[title="Volume up"]');
+  // Synthetic pointer events have no browser-owned pointer to capture.
+  vol.setPointerCapture = () => {};
+  const pointer = type => vol.dispatchEvent(new PointerEvent(type, {isPrimary: true, pointerId: 1}));
+  const click = () => vol.dispatchEvent(new MouseEvent("click", {detail: 1}));
+  calls.length = 0;
+  pointer("pointerdown");
+  pointer("pointerup");
+  click();
+  await wait(520);
+  check(calls.length === 1, "Short tap sends once");
+  pointer("pointerdown");
+  await wait(750);
+  pointer("pointerup");
+  click();
+  const count = calls.length;
+  await wait(300);
+  check(count >= 3 && calls.length === count && calls.every(c => c[2].command === "Volume up"), "Hold and release");
+  pointer("pointerdown");
+  pointer("pointercancel");
+  await wait(520);
+  check(calls.length === count, "Cancelled hold");
+  let finish;
+  hass.callService = () => new Promise(resolve => { calls.push("slow"); finish = resolve; });
+  pointer("pointerdown");
+  await wait(800);
+  check(calls.length === count + 1, "Only one outstanding send");
+  custom.host.remove();
+  finish();
+  await wait(300);
+  check(calls.length === count + 1, "Detached card stops repeating");
+  document.body.append(custom.host);
+  hass.callService = async () => { calls.push("error"); throw Error("offline"); };
+  pointer("pointerdown");
+  await wait(800);
+  check(calls.length === count + 2 && custom.querySelector("[role=alert]").textContent === "offline", "Stop on error");
+  custom.host.remove();
+  hass.callService = (...args) => calls.push(args);
   result.textContent = "PASS";
 } catch (error) {
   result.textContent = "FAIL " + error.message;
   throw error;
 }
+})();
 </script>

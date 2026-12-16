@@ -39,19 +39,27 @@ After updating the integration, restart Home Assistant and refresh the browser. 
 
 When adding a card by entity, select a remote from this integration and choose **IR Remote** under **Community**. The suggestion uses that remote and selects the layout automatically.
 
-**Automatic** uses the soundbar layout for the Samsung HW-H7500 and learned soundbars or speakers, the TV layout for recognized TVs, and a generic keypad otherwise. Choose **Layout** to override it, for example when the catalog groups your soundbar with amplifiers.
+**Automatic** uses a model-specific layout for the Samsung HW-H7500 and Apple TV (2nd / 3rd generation). Otherwise the card uses the learned appliance type or a recognized catalog category. Ambiguous categories such as amplifiers and general home appliances get a generic keypad. Choose **Layout** to override it.
 
-The card shows only saved commands. Open **More buttons** for extra keys and custom names. The Samsung layout follows the physical remote with separate Play and Pause buttons for the two catalog commands. A tap sends one command. The card does not infer mute or power state.
+Tap once to send one command. Hold a volume up or down key to repeat until you release it. Each step waits for the previous request to finish. The card does not infer mute or power state. Play and Pause stay separate when the profile stores them separately.
 
-For manual dashboard configuration, replace the example entity ID with your remote's ID.
+### Arrange your own remote
+
+Choose **Layout → Custom** in the visual editor. Select a command under **+ Row** to start a row and **+ Key** to add up to four buttons per row. Select an assigned key and choose **Swap with** to exchange positions, or **Remove** to take it out of the layout. This leaves its saved signal intact. Unplaced commands appear under **More buttons**. With no matching rows, the card shows all available commands as a keypad.
+
+For YAML, use the exact names from the remote's `commands` attribute. For example, this puts the Samsung soundbar's volume controls above the playback row.
 
 ```yaml
 type: custom:infrared-remote-card
-entity: remote.living_room
-template: auto
+entity: remote.samsung_hw_h7500
+template: custom
+rows:
+  - [PowerToggle, Source]
+  - [VolumeDown, Mute, VolumeUp]
+  - [SkipBack, Play, Pause, SkipForward]
 ```
 
-The optional `template` accepts `auto`, `soundbar`, `tv`, or `generic`.
+Omit `template` for automatic selection. Built-in options are `auto`, `soundbar`, `tv`, `receiver`, `projector`, `set_top_box`, `media_player`, `apple_tv`, `fan`, `light`, `climate`, `blinds`, and `generic`. Only `custom` uses `rows`. Climate presets send the saved signal for that exact mode and temperature.
 
 ## Tests
 

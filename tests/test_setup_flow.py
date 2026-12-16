@@ -192,6 +192,7 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
             (24, volume, {}, None, 0),
             (45, volume, {}, None, 0),
             (None, volume, {}, None, 0),
+            (51, ("DirectionUp", "Menu"), {}, None, 0),
             (1, ("ChannelUp",), {}, None, 0),
             (1, ("ChannelUp", "ChannelDown"), {}, None, 0),
         )
@@ -199,6 +200,8 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         for index, (device_type, commands, metadata, device_class, features) in enumerate(cases):
             with self.subTest(device_type=device_type, commands=commands):
                 device_id = 265203 if device_class == "speaker" else index + 10
+                if device_type == 51:
+                    device_id = 274182
                 device = {**SPEAKER, "id": device_id, "model": f"Test {device_id}", "coverage": "playable"}
                 pronto = PROFILE["device"]["commands"][0]["pronto"]
                 self.api.search.return_value = {"devices": [device], "next_offset": None}
@@ -219,7 +222,12 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
                 remote_id = registry.async_get_entity_id("remote", DOMAIN, f"{unique_id}:remote")
                 remote = self.hass.states.get(remote_id)
                 self.assertEqual(remote.attributes["commands"], list(commands))
-                layout = "tv" if device_type == 1 else "soundbar" if device_class == "speaker" else "generic"
+                layout = {
+                    1: "tv", 4: "media_player", 5: "receiver", 7: "projector", 12: "set_top_box",
+                    24: "light", 45: "climate", 51: "apple_tv",
+                }.get(device_type, "generic")
+                if device_class == "speaker":
+                    layout = "soundbar"
                 self.assertEqual(remote.attributes["remote_layout"], layout)
                 self.assertIsNotNone(registry.async_get_entity_id("button", DOMAIN, f"{unique_id}:button:{commands[0]}"))
                 player_id = registry.async_get_entity_id("media_player", DOMAIN, f"{unique_id}:media_player")
@@ -501,6 +509,27 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         result = await self.manager.async_configure(self.flow_id)
         self.assertEqual(result["step_id"], "learn_commands")
         self.assertEqual(self._callbacks, [])
+
+    async def test_learned_remote_layouts(self):
+        self.hass.states.async_set("infrared.fixture_tx", "unknown")
+        for device_type, button, layout in (
+            ("Fan", "Oscillate", "fan"),
+            ("Blinds / curtains", "Open", "blinds"),
+            ("Climate / air conditioner", "Cool 24°C", "climate"),
+            ("Other", "Power", "generic"),
+        ):
+            with self.subTest(device_type=device_type):
+                await self._add(receiver=True)
+                await self._choose("learn_device")
+                await self.manager.async_configure(self.flow_id, {
+                    "name": device_type, "device_type": device_type,
+                })
+                await self._learn({"button": button}, SIGNALS["initial"]["timings"])
+                await self._choose("save")
+                await self.hass.async_block_till_done()
+                remote = next(state for state in self.hass.states.async_all("remote")
+                              if state.attributes["commands"] == [button])
+                self.assertEqual(remote.attributes["remote_layout"], layout)
 
     async def test_learn_test_save_and_reconfigure_local_commands(self):
         self.client.reset_mock()
