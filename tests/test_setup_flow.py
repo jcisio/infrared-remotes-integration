@@ -2,12 +2,15 @@
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 import tempfile
 import unittest
+import warnings
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from aiohttp.web import NotAppKeyWarning
 from homeassistant import auth, loader
 from homeassistant.components import infrared, mqtt
 from homeassistant.components.http.server import HomeAssistantHTTP
@@ -48,6 +51,15 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         )
         self.hass = HomeAssistant(self.temp)
         self.enterContext(patch.object(HomeAssistantHTTP, "async_bind", new_callable=AsyncMock))
+        # The fixture does not serve HTTP traffic.
+        self.enterContext(patch("aiohttp_fast_zlib.enable"))
+        loader_logger = logging.getLogger(loader.__name__)
+
+        def show_unexpected_logs(record):
+            return record.msg != loader.CUSTOM_WARNING or record.args != (DOMAIN,)
+
+        loader_logger.addFilter(show_unexpected_logs)
+        self.addCleanup(loader_logger.removeFilter, show_unexpected_logs)
         loader.async_setup(self.hass)
         frame.async_setup(self.hass)
         device_registry.async_setup(self.hass)
@@ -77,7 +89,15 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
             return lambda: self._callbacks.remove(receive)
 
         self.enterContext(patch.object(signals, "async_subscribe_receiver", side_effect=subscribe))
-        result = await self.hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+        with warnings.catch_warnings():
+            # Core also stores hass under a legacy string key for compatibility.
+            warnings.filterwarnings(
+                "ignore",
+                message=r"It is recommended to use web\.AppKey instances for keys\.",
+                category=NotAppKeyWarning,
+                module=r"^homeassistant\.components\.http\.server$",
+            )
+            result = await self.hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
         self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
         self.entry = result["result"]
         self.assertEqual(self.entry.state, ConfigEntryState.LOADED)
