@@ -1,4 +1,4 @@
-# Infrared (IR) Remotes
+# Universal Infrared (IR) Remotes
 
 Find IR profiles in a [catalog of 278,000+ device models](https://ir.jcisio.com) or learn commands from your original remote.
 
@@ -7,14 +7,14 @@ Find IR profiles in a [catalog of 278,000+ device models](https://ir.jcisio.com)
 Requires Home Assistant Core 2026.12 or newer and an infrared emitter.
 
 <!-- ha-marketplace:exclude-start -->
-[![Open Infrared (IR) Remotes in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jcisio&repository=infrared-remotes-integration&category=integration)
+[![Open Universal Infrared (IR) Remotes in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jcisio&repository=infrared-remotes-integration&category=integration)
 
 Open the integration in **Settings → Marketplace** using the link above, select **Download**, and restart Home Assistant.
 <!-- ha-marketplace:exclude-end -->
 
 When you use **Search the catalog**, Home Assistant sends the brand and model text you enter and any selected device type to `ir.jcisio.com` over HTTPS. When you use **Match from remote press**, it sends the captured infrared timings and any decoded infrared command to the same catalog over HTTPS.
 
-1. Go to **Settings → Devices & services → Add integration** and select **Infrared (IR) Remotes**.
+1. Go to **Settings → Devices & services → Add integration** and select **Universal Infrared (IR) Remotes**.
 2. If you use a Tasmota MQTT bridge, open the integration entry, choose **Add Tasmota bridge**, and enter its existing MQTT topic. For remote matching, enable the receiver option and configure Tasmota to publish raw timings with `SetOption58 1`.
 3. Choose **Add appliance** and select your emitter. Use **Search the catalog** to look up a brand, model, or device type, or select a receiver and choose **Match from remote press** or **Learn from my remote**.
 4. Review the catalog profile or learn the buttons you need. Optionally test a command before saving.

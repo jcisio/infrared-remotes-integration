@@ -1,6 +1,6 @@
 {
   "domain": "infrared_remotes",
-  "name": "Infrared (IR) Remotes",
+  "name": "Universal Infrared (IR) Remotes",
   "after_dependencies": [
     "mqtt"
   ],

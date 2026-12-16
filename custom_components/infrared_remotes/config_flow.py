@@ -86,7 +86,7 @@ class InfraredRemotesConfigFlow(ConfigFlow, domain=DOMAIN):
                 step_id="user", data_schema=vol.Schema({}),
                 errors={"base": "cannot_connect"},
             )
-        return self.async_create_entry(title="Infrared (IR) Remotes", data={})
+        return self.async_create_entry(title="Universal Infrared (IR) Remotes", data={})
 
 
 class TasmotaBridgeFlow(ConfigSubentryFlow):
