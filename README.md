@@ -33,6 +33,28 @@ Use **Test a button** to replay the capture before saving. For air conditioners 
 
 After you learn at least one button, **Save appliance** creates a remote entity and a button entity for each command. Open **Reconfigure** to add more buttons or select a learned button to replace its signal. Your changes take effect when you save.
 
+## IR Remote dashboard card
+
+After updating the integration, restart Home Assistant and refresh the browser. Edit a dashboard, choose **Add card → IR Remote**, and select an appliance remote. The integration loads the card locally. No separate dashboard resource is needed.
+
+When adding a card by entity, select a remote from this integration and choose **IR Remote** under **Community**. The suggestion uses that remote and selects the layout automatically.
+
+**Automatic** uses the soundbar layout for the Samsung HW-H7500 and learned soundbars or speakers, the TV layout for recognized TVs, and a generic keypad otherwise. Choose **Layout** to override it, for example when the catalog groups your soundbar with amplifiers.
+
+The card shows only saved commands. Open **More buttons** for extra keys and custom names. The Samsung layout follows the physical remote with separate Play and Pause buttons for the two catalog commands. A tap sends one command. The card does not infer mute or power state.
+
+For manual dashboard configuration, replace the example entity ID with your remote's ID.
+
+```yaml
+type: custom:infrared-remote-card
+entity: remote.living_room
+template: auto
+```
+
+The optional `template` accepts `auto`, `soundbar`, `tv`, or `generic`.
+
 ## Tests
 
 Run `python -m unittest discover -s tests` in a Home Assistant Core 2026.12 environment with the client version pinned in the integration manifest.
+
+Open `tests/remote-card.html` in a browser to run simulated button and editor checks. The page shows **PASS** when they succeed.

@@ -15,7 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import APPLIANCE
+from .const import APPLIANCE, CONF_PROFILE, SAMSUNG_HW_H7500, TV_TYPES
 from .entity import ApplianceEntity
 from .signals import ProfileCommand
 
@@ -36,6 +36,17 @@ class ApplianceRemote(ApplianceEntity, RemoteEntity):
         super().__init__(subentry)
         self._attr_unique_id = f"{subentry.subentry_id}:remote"
         self._attr_is_on = None
+        learned_type = subentry.data[CONF_PROFILE].get("learned_type")
+        device_type = (self.device.get("metadata") or {}).get("deviceType")
+        layout = "generic"
+        if self.device.get("id") == SAMSUNG_HW_H7500 or learned_type == "Soundbar / speaker":
+            layout = "soundbar"
+        elif learned_type == "TV" or device_type in TV_TYPES:
+            layout = "tv"
+        self._attr_extra_state_attributes = {
+            "commands": list(self.commands),
+            "remote_layout": layout,
+        }
 
     async def async_send_command(self, command: Iterable[str], **kwargs: Any) -> None:
         names = list(command)

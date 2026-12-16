@@ -1,0 +1,91 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>IR Remote card checks</title>
+<style>
+  body { font: 15px system-ui; background: #e7ebef; display: flex; flex-wrap: wrap; gap: 18px; }
+  ha-card, infrared-remote-card { display: block; width: 300px; background: white; border-radius: 20px; }
+  #result { width: 100%; }
+</style>
+<script src="../custom_components/infrared_remotes/remote-card.js"></script>
+<body>
+<div id="result">Running</div>
+<script>
+const result = document.querySelector("#result");
+function check(value, message) {
+  if (!value) throw Error(message);
+}
+const calls = [];
+const hass = {
+  states: {},
+  entities: {},
+  callService(...args) { calls.push(args); },
+};
+function mount(id, title, layout, commands) {
+  hass.entities[id] = {platform: "infrared_remotes"};
+  hass.states[id] = {state: "unknown", attributes: {friendly_name: title, remote_layout: layout, commands}};
+  const card = document.createElement("infrared-remote-card");
+  card.setConfig({entity: id});
+  card.hass = hass;
+  document.body.append(card);
+  return card.shadowRoot;
+}
+const samsung = ["Anynet+", "AudioSync", "BluetoothPower", "EqualizerWoofer", "InputAux",
+  "InputBT", "InputD.In", "InputUsb/BT", "Mute", "Pause", "Play", "PowerToggle", "Repeat",
+  "SkipBack", "SkipForward", "SoundEffect", "SoundShare", "Source", "SurroundSound",
+  "VolumeDown", "VolumeUp"];
+const bar = mount("remote.bar", "Samsung HW-H7500", "soundbar", samsung);
+const tv = mount("remote.tv", "Living room TV", "tv",
+  ["Power", "Input", "Volume up", "Volume down", "Mute", "Channel up", "Channel down",
+   "Guide", "Up", "Left", "OK", "Right", "Down", "Back", "Home", "Menu", "1", "2", "3", "0"]);
+try {
+  check(bar.querySelectorAll("details button").length === 5, "Samsung extra inputs");
+  bar.querySelector("details").open = true;
+  for (const button of bar.querySelectorAll("button")) {
+    button.click();
+    const [domain, action, data] = calls.at(-1);
+    check(domain === "remote" && action === "send_command" && data.entity_id === "remote.bar"
+      && data.command === button.title, "Wrong command target");
+  }
+  check(calls.length === 21 && samsung.every(name => calls.some(call => call[2].command === name)), "Missing Samsung key");
+  const x = name => tv.querySelector('[title="' + name + '"]').getBoundingClientRect().x;
+  check(x("Up") === x("OK") && x("Down") === x("OK") && x("Left") < x("OK") && x("Right") > x("OK"), "D-pad alignment");
+  for (const root of [tv, bar]) {
+    check(root.host.scrollWidth <= root.host.clientWidth, "Mobile overflow");
+    check([...root.querySelectorAll("button")].every(el => el.offsetWidth >= 44 && el.offsetHeight >= 44), "Small key");
+  }
+  const partial = mount("remote.learned", "Learned TV", "tv", ["Volume up", "Custom <key>"]);
+  check(partial.querySelectorAll("button").length === 2 && partial.querySelector("details button").textContent === "Custom <key>", "Learned keys");
+  partial.host.setConfig({entity: "remote.learned", template: "generic"});
+  check(!partial.querySelector("details") && partial.querySelectorAll("button").length === 2, "Override");
+  partial.host.hass = {...hass, states: {"remote.learned": {state: "unavailable", attributes: {}}}};
+  check(!partial.querySelector("button"), "Offline controls");
+  partial.host.remove();
+  const picker = window.customCards.find(card => card.type === "infrared-remote-card");
+  for (const id of ["remote.bar", "remote.tv", "remote.learned"]) {
+    const {config} = picker.getEntitySuggestion(hass, id);
+    check(config.type === "custom:infrared-remote-card" && config.entity === id && !config.template,
+      "Suggest selected remote with automatic layout");
+  }
+  hass.entities["remote.other"] = {platform: "other"};
+  hass.entities["media_player.bar"] = {platform: "infrared_remotes"};
+  for (const id of ["remote.other", "media_player.bar", "remote.missing"]) {
+    check(!picker.getEntitySuggestion(hass, id), "Unexpected suggestion for " + id);
+  }
+  const Card = customElements.get("infrared-remote-card");
+  const editor = Card.getConfigElement();
+  editor.hass = hass;
+  editor.setConfig(Card.getStubConfig(hass));
+  let config;
+  editor.addEventListener("config-changed", event => config = event.detail.config);
+  const [entity, template] = editor.querySelectorAll("select");
+  entity.value = "remote.tv";
+  entity.dispatchEvent(new Event("change"));
+  template.value = "generic";
+  template.dispatchEvent(new Event("change"));
+  check(config.entity === "remote.tv" && config.template === "generic", "Editor changes");
+  result.textContent = "PASS";
+} catch (error) {
+  result.textContent = "FAIL " + error.message;
+  throw error;
+}
+</script>

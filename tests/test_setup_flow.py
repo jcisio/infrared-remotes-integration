@@ -12,11 +12,12 @@ from unittest.mock import AsyncMock, patch
 
 from aiohttp.web import NotAppKeyWarning
 from homeassistant import auth, loader
-from homeassistant.components import infrared, mqtt
+from homeassistant.components import frontend, infrared, mqtt
 from homeassistant.components.http.server import HomeAssistantHTTP
 from homeassistant.components.media_player import MediaPlayerEntityFeature
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.config_entries import ConfigEntries, ConfigEntryState
+from homeassistant.const import EVENT_COMPONENT_LOADED
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry, entity_registry, frame, restore_state
@@ -161,7 +162,18 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         self.client.assert_called_once_with(config_flow.async_get_clientsession.return_value)
         self.api.metadata.assert_awaited_once()
 
+    async def test_dashboard_card_registered_with_frontend(self):
+        modules = frontend.UrlManager(lambda *_: None, [])
+        self.hass.data[frontend.DATA_EXTRA_MODULE_URL] = modules
+        with patch.object(HomeAssistantHTTP, "start", new_callable=AsyncMock):
+            self.hass.bus.async_fire(EVENT_COMPONENT_LOADED, {"component": "frontend"})
+            await self.hass.async_block_till_done()
+        url = "/infrared_remotes/remote-card.js"
+        self.assertIn(url, modules.urls)
+        self.assertIn(url, {route.resource.canonical for route in self.hass.http.app.router.routes()})
+
     async def test_native_media_mapping_and_generic_fallback(self):
+        self.hass.states.async_set("infrared.fixture_tx", "unknown")
         feature = MediaPlayerEntityFeature
         volume = ("VolumeUp", "VolumeDown")
         cases = (
@@ -204,7 +216,11 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
                 subentry = next(s for s in self.entry.get_subentries_of_type(APPLIANCE)
                                 if s.data[CONF_PROFILE]["device"]["id"] == device_id)
                 unique_id = subentry.subentry_id
-                self.assertIsNotNone(registry.async_get_entity_id("remote", DOMAIN, f"{unique_id}:remote"))
+                remote_id = registry.async_get_entity_id("remote", DOMAIN, f"{unique_id}:remote")
+                remote = self.hass.states.get(remote_id)
+                self.assertEqual(remote.attributes["commands"], list(commands))
+                layout = "tv" if device_type == 1 else "soundbar" if device_class == "speaker" else "generic"
+                self.assertEqual(remote.attributes["remote_layout"], layout)
                 self.assertIsNotNone(registry.async_get_entity_id("button", DOMAIN, f"{unique_id}:button:{commands[0]}"))
                 player_id = registry.async_get_entity_id("media_player", DOMAIN, f"{unique_id}:media_player")
                 if features:
@@ -529,9 +545,13 @@ class TestSetupFlow(unittest.IsolatedAsyncioTestCase):
         await self.hass.async_block_till_done()
 
         self.assertEqual(self.hass.states.async_entity_ids("remote"), [remote_id])
+        self.hass.states.async_set("infrared.fixture_tx", "unknown")
+        await self.hass.async_block_till_done()
+        attributes = self.hass.states.get(remote_id).attributes
+        self.assertEqual(attributes["remote_layout"], "tv")
+        self.assertEqual(attributes["commands"], ["Volume up", "HDMI 1"])
         self.assertIn(button_id, self.hass.states.async_entity_ids("button"))
         self.assertEqual(len(self.hass.states.async_entity_ids("button")), 2)
-        self.hass.states.async_set("infrared.fixture_tx", "unknown")
         with patch.object(infrared.helpers, "async_send_command", new_callable=AsyncMock) as send:
             await self.hass.services.async_call(
                 "remote", "send_command", {"entity_id": remote_id, "command": "Volume up"},

@@ -15,7 +15,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .const import APPLIANCE, CONF_POWER_SENSOR, CONF_PROFILE
+from .const import APPLIANCE, CONF_POWER_SENSOR, CONF_PROFILE, SAMSUNG_HW_H7500, TV_TYPES
 from .entity import ApplianceEntity
 from .signals import ProfileCommand
 
@@ -24,14 +24,14 @@ _AV_SWITCH = 30
 _POWER_FEEDBACK_TIMEOUT = 10
 _POWER_STATES = {STATE_ON: MediaPlayerState.ON, STATE_OFF: MediaPlayerState.OFF}
 _DEVICE_CLASSES = {
-    **dict.fromkeys((1, 15, 37, 38, 48), MediaPlayerDeviceClass.TV),
+    **dict.fromkeys(TV_TYPES, MediaPlayerDeviceClass.TV),
     5: MediaPlayerDeviceClass.RECEIVER,
     7: MediaPlayerDeviceClass.PROJECTOR,
     **dict.fromkeys((2, 3, 4, 6, 11, 12, 14, 16, 18, 19, 20, 21, 22, 23, 25,
                      28, 29, _AV_SWITCH, 32, 33, 34, 35, 36, 47)),
 }
 # Harmony's amplifier category also contains soundbars and stereo systems.
-_VERIFIED_DEVICE_CLASSES = {265203: MediaPlayerDeviceClass.SPEAKER}  # Samsung HW-H7500
+_VERIFIED_DEVICE_CLASSES = {SAMSUNG_HW_H7500: MediaPlayerDeviceClass.SPEAKER}
 
 
 async def async_setup_entry(
